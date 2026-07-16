@@ -98,6 +98,9 @@ struct WireMemo {
     /// The display timestamp (RFC3339). Falls back to `create_time` server-side.
     #[serde(default)]
     display_time: Option<String>,
+    /// Creation timestamp; fallback for servers that don't send display_time.
+    #[serde(default)]
+    create_time: Option<String>,
 }
 
 fn default_visibility() -> Visibility {
@@ -156,7 +159,7 @@ impl From<WireMemo> for MemoView {
             pinned: m.pinned,
             state: m.state,
             snippet: m.snippet,
-            display_time: m.display_time.unwrap_or_default(),
+            display_time: m.display_time.or(m.create_time).unwrap_or_default(),
         }
     }
 }
@@ -309,7 +312,7 @@ impl Client {
         let mut query: Vec<(&str, String)> = vec![
             ("pageSize", PAGE_SIZE.to_string()),
             ("state", state_param.to_string()),
-            ("orderBy", "pinned desc, display_time desc".to_string()),
+            ("orderBy", "pinned desc, create_time desc".to_string()),
         ];
         if !page_token.is_empty() {
             query.push(("pageToken", page_token.to_string()));

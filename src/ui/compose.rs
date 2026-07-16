@@ -11,10 +11,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gtk::gio;
 use gtk::glib::clone;
 
-use crate::api::{Client, MemoDraft, MemoView, Visibility};
+use crate::api::{Client, MemoDraft, MemoView, NewAttachment, Visibility};
 use crate::runtime;
+
+/// Pending image uploads chosen in the composer, in insertion order. Uploaded
+/// (and linked to the memo) after the memo itself is created/updated on save.
+type Pending = Rc<RefCell<Vec<NewAttachment>>>;
 
 /// Open the compose sheet for a new memo. `on_saved` runs after a successful
 /// save so the caller can refresh and toast.
@@ -94,6 +99,32 @@ fn build<F>(
     let vis_group = adw::PreferencesGroup::new();
     vis_group.add(&vis_row);
 
+    // --- Attachments ---------------------------------------------------------
+    // Images the user picks are held here and uploaded (linked to the memo) after
+    // it is saved. Editing an existing memo's *existing* attachments is out of
+    // scope; this only adds new ones on top.
+    let pending: Pending = Rc::new(RefCell::new(Vec::new()));
+    // A vertical list of removable "chips", one per pending file. Rebuilt from
+    // `pending` whenever it changes so the two never drift.
+    let attach_list = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .build();
+
+    let attach_button = gtk::Button::builder()
+        .icon_name("mail-attachment-symbolic")
+        .tooltip_text("Attach image")
+        .build();
+    // The file picker is anchored to the composer's root window, resolved lazily
+    // from `attach_list` (the widget tree is rooted by the time the button can be
+    // clicked).
+    attach_button.connect_clicked(clone!(
+        #[strong] pending,
+        #[strong] attach_list,
+        #[strong] toasts,
+        move |_| pick_image(&attach_list, &pending, &attach_list, &toasts)
+    ));
+
     // --- Layout --------------------------------------------------------------
     let hint = gtk::Label::builder()
         .label("Markdown. Add tags inline with #tag.")
@@ -114,6 +145,7 @@ fn build<F>(
         .build();
     body.append(&editor_scroll);
     body.append(&hint);
+    body.append(&attach_list);
     body.append(&vis_group);
 
     let cancel_button = gtk::Button::with_label("Cancel");
@@ -125,6 +157,7 @@ fn build<F>(
     let header = adw::HeaderBar::builder().show_end_title_buttons(false).build();
     header.pack_start(&cancel_button);
     header.pack_end(&save_button);
+    header.pack_end(&attach_button);
     header.set_title_widget(Some(&adw::WindowTitle::new(
         if is_edit { "Edit memo" } else { "New memo" },
         "",
@@ -158,6 +191,7 @@ fn build<F>(
         #[strong] save_button,
         #[strong] toasts,
         #[strong] save_in_flight,
+        #[strong] pending,
         #[strong] on_saved,
         move |_| {
             if *save_in_flight.borrow() {
@@ -175,6 +209,8 @@ fn build<F>(
                 .copied()
                 .unwrap_or(Visibility::Private);
             let draft = MemoDraft { content, visibility };
+            // Snapshot the chosen files; they're uploaded after the memo saves.
+            let uploads: Vec<NewAttachment> = pending.borrow().clone();
 
             *save_in_flight.borrow_mut() = true;
             save_button.set_sensitive(false);
@@ -184,10 +220,17 @@ fn build<F>(
             let edit_id = edit_id.clone();
             runtime::spawn(
                 async move {
-                    match edit_id {
-                        Some(id) => client.update(&id, draft).await.map(|_| ()),
-                        None => client.create(draft).await.map(|_| ()),
+                    // Save the memo first, then link each uploaded file to it via
+                    // CreateAttachment (which accepts the owning memo). An upload
+                    // failure surfaces but leaves the saved memo intact.
+                    let memo = match edit_id {
+                        Some(id) => client.update(&id, draft).await,
+                        None => client.create(draft).await,
+                    }?;
+                    for file in uploads {
+                        client.create_attachment(&memo.id, file).await?;
                     }
+                    Ok::<(), crate::api::ApiError>(())
                 },
                 clone!(
                     #[strong] dialog,
@@ -218,4 +261,92 @@ fn build<F>(
 
     dialog.present(Some(parent));
     text_view.grab_focus();
+}
+
+/// Open a native file chooser for an image, read the chosen file's bytes, and
+/// add it to `pending` (refreshing the preview list). Runs entirely on the GTK
+/// thread — `FileDialog` and the small file read are async-callback based.
+fn pick_image(
+    anchor: &gtk::Box,
+    pending: &Pending,
+    attach_list: &gtk::Box,
+    toasts: &adw::ToastOverlay,
+) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Images"));
+    filter.add_mime_type("image/*");
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+
+    let dialog = gtk::FileDialog::builder()
+        .title("Attach image")
+        .filters(&filters)
+        .modal(true)
+        .build();
+
+    let window = anchor.root().and_downcast::<gtk::Window>();
+    let pending = pending.clone();
+    let attach_list = attach_list.clone();
+    let toasts = toasts.clone();
+    dialog.open(window.as_ref(), gio::Cancellable::NONE, move |result| {
+        let file = match result {
+            Ok(file) => file,
+            // User cancelled (or dismissed) — nothing to do, no error toast.
+            Err(_) => return,
+        };
+        // Read the file bytes off the main loop via GIO's async loader.
+        let filename = file
+            .basename()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "attachment".to_string());
+        file.load_bytes_async(gio::Cancellable::NONE, move |res| match res {
+            Ok((bytes, _)) => {
+                let mime = NewAttachment::mime_for(&filename).to_string();
+                pending.borrow_mut().push(NewAttachment {
+                    filename,
+                    mime_type: mime,
+                    bytes: bytes.to_vec(),
+                });
+                rebuild_attach_list(&attach_list, &pending);
+            }
+            Err(_) => super::toast(&toasts, "Could not read the file"),
+        });
+    });
+}
+
+/// Rebuild the pending-attachments preview from `pending`: one removable chip
+/// per file. Kept in lockstep with `pending` so removing a chip drops the file.
+fn rebuild_attach_list(attach_list: &gtk::Box, pending: &Pending) {
+    while let Some(child) = attach_list.first_child() {
+        attach_list.remove(&child);
+    }
+    for (index, file) in pending.borrow().iter().enumerate() {
+        let row = gtk::Box::builder().spacing(6).build();
+        row.append(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
+        let name = gtk::Label::builder()
+            .label(&file.filename)
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        row.append(&name);
+        let remove = gtk::Button::builder()
+            .icon_name("edit-delete-symbolic")
+            .tooltip_text("Remove")
+            .css_classes(["flat"])
+            .build();
+        remove.connect_clicked(clone!(
+            #[strong] attach_list,
+            #[strong] pending,
+            move |_| {
+                // Guard the index against a racing removal before rebuilding.
+                if index < pending.borrow().len() {
+                    pending.borrow_mut().remove(index);
+                }
+                rebuild_attach_list(&attach_list, &pending);
+            }
+        ));
+        row.append(&remove);
+        attach_list.append(&row);
+    }
 }

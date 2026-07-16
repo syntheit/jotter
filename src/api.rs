@@ -170,6 +170,34 @@ pub struct Tag {
     pub count: i32,
 }
 
+/// Standard RFC 4648 base64 alphabet.
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Encode bytes as standard base64 (with `=` padding), the proto3-JSON encoding
+/// for a `bytes` field. Pure and unit-tested; used to upload attachment content.
+fn base64_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(BASE64[(triple >> 18 & 0x3f) as usize] as char);
+        out.push(BASE64[(triple >> 12 & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            BASE64[(triple >> 6 & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// Percent-encode a single URL path segment. RFC 3986 "unreserved" characters
 /// and a few sub-delims safe in a path pass through; everything else (spaces,
 /// `/`, `?`, `#`, `%`, non-ASCII, controls) is `%XX`-escaped. Pure and
@@ -346,6 +374,56 @@ struct MemoBody {
     pinned: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<State>,
+}
+
+/// A file the user picked to upload as a memo attachment: its bytes plus the
+/// metadata the server needs. Built by the composer; consumed by
+/// [`Client::create_attachment`].
+#[derive(Clone, Debug)]
+pub struct NewAttachment {
+    pub filename: String,
+    /// MIME type, e.g. `image/png`. Sniffed from the file extension.
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+impl NewAttachment {
+    /// Guess a MIME type from a filename's extension, defaulting to
+    /// `application/octet-stream`. Pure so it's unit-testable. Covers the common
+    /// image types the composer offers plus a few generic ones.
+    pub fn mime_for(filename: &str) -> &'static str {
+        let ext = filename
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            "bmp" => "image/bmp",
+            "heic" => "image/heic",
+            "avif" => "image/avif",
+            _ => "application/octet-stream",
+        }
+    }
+}
+
+/// The JSON body for `POST /attachments` (`CreateAttachment`). The gateway maps
+/// this object straight onto the request's `attachment` field (`body:
+/// "attachment"`), so it is the Attachment message itself. `content` is the
+/// file bytes as base64; `memo` links it to a memo at create time.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateAttachmentBody {
+    filename: String,
+    #[serde(rename = "type")]
+    mime_type: String,
+    /// File bytes, base64-encoded (proto3-JSON `bytes` encoding).
+    content: String,
+    /// The owning memo resource name (`memos/{id}`), linking on create.
+    memo: String,
 }
 
 /// A shareable Memos client handle. Cheap to clone (`Arc` inside).
@@ -554,6 +632,29 @@ impl Client {
             state: None,
         };
         self.patch(id, &body, "content,visibility").await
+    }
+
+    /// Upload `file` as an attachment linked to memo `memo_id`
+    /// (`CreateAttachment` with the `memo` field set, so no separate
+    /// `SetMemoAttachments` call is needed). Returns the created attachment.
+    pub async fn create_attachment(
+        &self,
+        memo_id: &str,
+        file: NewAttachment,
+    ) -> Result<Attachment, ApiError> {
+        let body = CreateAttachmentBody {
+            filename: file.filename,
+            mime_type: file.mime_type,
+            content: base64_encode(&file.bytes),
+            memo: format!("memos/{memo_id}"),
+        };
+        let resp = self
+            .auth(self.http.post(self.url("/attachments")).json(&body))
+            .send()
+            .await?;
+        let resp = Self::check(resp).await?;
+        let att: WireAttachment = resp.json().await?;
+        Ok(Attachment::from(att))
     }
 
     /// Replace a memo's content only, leaving visibility and other fields
@@ -786,6 +887,37 @@ mod tests {
         assert_eq!(encode_path_segment("A-b_c.1~"), "A-b_c.1~");
         assert_eq!(encode_path_segment("a b"), "a%20b");
         assert_eq!(encode_path_segment("%/#?"), "%25%2F%23%3F");
+    }
+
+    #[test]
+    fn base64_encodes_with_padding() {
+        // Classic RFC 4648 test vectors, plus padding boundaries.
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn base64_handles_high_bytes() {
+        // Bytes with the high bit set must map through the standard alphabet
+        // (`+` and `/` included), not corrupt.
+        assert_eq!(base64_encode(&[0xff, 0xff, 0xff]), "////");
+        assert_eq!(base64_encode(&[0xfb, 0xff, 0xfe]), "+//+");
+    }
+
+    #[test]
+    fn mime_for_maps_common_image_extensions() {
+        assert_eq!(NewAttachment::mime_for("a.png"), "image/png");
+        assert_eq!(NewAttachment::mime_for("a.JPG"), "image/jpeg");
+        assert_eq!(NewAttachment::mime_for("photo.jpeg"), "image/jpeg");
+        assert_eq!(NewAttachment::mime_for("x.webp"), "image/webp");
+        // Unknown / extensionless falls back to a generic binary type.
+        assert_eq!(NewAttachment::mime_for("notes"), "application/octet-stream");
+        assert_eq!(NewAttachment::mime_for("a.xyz"), "application/octet-stream");
     }
 
     #[test]

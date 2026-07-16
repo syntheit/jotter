@@ -149,6 +149,20 @@ mod tests {
     }
 
     #[test]
+    fn tag_with_quote_stays_quoted() {
+        // A tag name is escaped like any other CEL literal.
+        assert_eq!(
+            MemoFilter {
+                search: "".into(),
+                tag: r#"a"b"#.into(),
+            }
+            .to_cel()
+            .as_deref(),
+            Some(r#"tag in ["a\"b"]"#)
+        );
+    }
+
+    #[test]
     fn injection_attempt_stays_quoted() {
         // `") || true || ("` must remain a single literal, not code.
         let f = MemoFilter {

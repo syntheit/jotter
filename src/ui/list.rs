@@ -34,6 +34,8 @@ struct Inner {
     empty: adw::StatusPage,
     toasts: adw::ToastOverlay,
     search_bar: gtk::SearchBar,
+    // Shows the active tag filter with a button to clear it.
+    tag_banner: adw::Banner,
     // Which memos the list is showing: NORMAL (active) or ARCHIVED.
     state: Cell<State>,
     // Active search / tag filter, rendered to a CEL `filter` on each request.
@@ -99,10 +101,14 @@ impl MemoList {
             .child(&search_entry)
             .build();
 
+        // Banner showing the active tag filter; hidden until a tag is set.
+        let tag_banner = adw::Banner::builder().button_label("Clear").build();
+
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
         content.append(&search_bar);
+        content.append(&tag_banner);
         content.append(&toasts);
         // Type-ahead: typing anywhere in the list reveals the search bar.
         search_bar.set_key_capture_widget(Some(&content));
@@ -116,6 +122,7 @@ impl MemoList {
             empty,
             toasts,
             search_bar,
+            tag_banner,
             state: Cell::new(State::Normal),
             filter: RefCell::new(MemoFilter::default()),
             memos: RefCell::new(HashMap::new()),
@@ -128,6 +135,7 @@ impl MemoList {
         this.wire_pagination(&scroller);
         this.wire_row_activation();
         this.wire_search(&search_entry);
+        this.wire_tag_banner();
         this
     }
 
@@ -167,6 +175,27 @@ impl MemoList {
                 return;
             }
             filter.search = term.to_string();
+        }
+        self.update_empty_text();
+        self.refresh();
+    }
+
+    /// Filter the timeline by `tag` (the tag name without `#`); an empty string
+    /// clears the tag filter. Reveals a banner naming the active tag. A no-op
+    /// when unchanged.
+    pub fn set_tag(&self, tag: &str) {
+        {
+            let mut filter = self.inner.filter.borrow_mut();
+            if filter.tag == tag {
+                return;
+            }
+            filter.tag = tag.to_string();
+        }
+        if tag.is_empty() {
+            self.inner.tag_banner.set_revealed(false);
+        } else {
+            self.inner.tag_banner.set_title(&format!("Filtered by #{tag}"));
+            self.inner.tag_banner.set_revealed(true);
         }
         self.update_empty_text();
         self.refresh();
@@ -262,6 +291,14 @@ impl MemoList {
         entry.connect_search_changed(move |entry| {
             this.set_search(entry.text().trim());
         });
+    }
+
+    fn wire_tag_banner(&self) {
+        // The banner's "Clear" button drops the tag filter.
+        let this = self.clone();
+        self.inner
+            .tag_banner
+            .connect_button_clicked(move |_| this.set_tag(""));
     }
 
     fn load_more(&self) {

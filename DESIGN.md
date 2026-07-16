@@ -30,6 +30,10 @@ Endpoints we use:
 | Create memo | `POST /api/v1/memos` | Body is the Memo object: `{ content, visibility }`. |
 | Update memo | `PATCH /api/v1/memos/{id}` | Body is the Memo object; `updateMask` query param lists changed fields. |
 | Delete memo | `DELETE /api/v1/memos/{id}` | |
+| User stats | `GET /api/v1/users/{id}:getStats` | `tagCount` (map) drives the tag list. |
+
+Search and tag filtering pass a CEL expression in the `filter` query param (e.g.
+`content.contains("x")`, `tag in ["work"]`) rather than ad-hoc params.
 
 Memo object fields we care about:
 

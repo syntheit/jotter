@@ -120,6 +120,17 @@ fn default_state() -> State {
     State::Normal
 }
 
+/// Turn the `tag_count` histogram into a list sorted by count (descending) then
+/// name (ascending), so the tag list has a stable, useful order. Pure.
+fn sort_tags(tag_count: std::collections::HashMap<String, i32>) -> Vec<Tag> {
+    let mut tags: Vec<Tag> = tag_count
+        .into_iter()
+        .map(|(name, count)| Tag { name, count })
+        .collect();
+    tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    tags
+}
+
 /// The response body of `GET /api/v1/memos`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,12 +141,29 @@ struct WireListResponse {
     next_page_token: String,
 }
 
-/// The current user, from `GET /api/v1/auth/me`. Only used to confirm the token.
+/// The current user, from `GET /api/v1/auth/me`. `name` is the user resource
+/// name (`users/{id}`), used both to confirm the token and to build the
+/// per-user stats path.
 #[derive(Debug, Deserialize)]
 struct WireUser {
     #[serde(default)]
-    #[allow(dead_code)]
     name: String,
+}
+
+/// User stats, from `GET /api/v1/users/{id}:getStats`. We only read the tag
+/// histogram (`tag_count`), a map of tag name to memo count.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireUserStats {
+    #[serde(default)]
+    tag_count: std::collections::HashMap<String, i32>,
+}
+
+/// A tag and the number of memos carrying it, for the tag list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    pub count: i32,
 }
 
 /// An owned, cloneable view of a memo for the UI layer.
@@ -297,18 +325,35 @@ impl Client {
         Err(ApiError::Message(msg))
     }
 
-    /// Validate the credentials by fetching the current user. Used by
-    /// onboarding/settings before persisting.
-    pub async fn verify(&self) -> Result<(), ApiError> {
+    /// Fetch the current user (`GET /auth/me`). Parsing the body as a user
+    /// object also guards against a login page returning 200 with HTML.
+    async fn current_user(&self) -> Result<WireUser, ApiError> {
         let resp = self
             .auth(self.http.get(self.url("/auth/me")))
             .send()
             .await?;
         let resp = Self::check(resp).await?;
-        // Confirm the body is actually a user object (guards against a login page
-        // returning 200 with HTML).
-        resp.json::<WireUser>().await?;
+        Ok(resp.json::<WireUser>().await?)
+    }
+
+    /// Validate the credentials by fetching the current user. Used by
+    /// onboarding/settings before persisting.
+    pub async fn verify(&self) -> Result<(), ApiError> {
+        self.current_user().await?;
         Ok(())
+    }
+
+    /// Fetch the current user's tags with per-tag memo counts, sorted by count
+    /// (descending) then name. Used for the tag list / filter.
+    pub async fn tags(&self) -> Result<Vec<Tag>, ApiError> {
+        let user = self.current_user().await?;
+        let resp = self
+            .auth(self.http.get(self.url(&format!("/{}:getStats", user.name))))
+            .send()
+            .await?;
+        let resp = Self::check(resp).await?;
+        let stats: WireUserStats = resp.json().await?;
+        Ok(sort_tags(stats.tag_count))
     }
 
     /// List memos for `state`, one page. Pass the previous page's
@@ -467,6 +512,30 @@ mod tests {
         // The unspecified fallback must still list the active timeline, never
         // send an empty/invalid state.
         assert_eq!(State::Unspecified.list_param(), "NORMAL");
+    }
+
+    #[test]
+    fn tags_sort_by_count_then_name() {
+        let mut map = std::collections::HashMap::new();
+        map.insert("work".to_string(), 3);
+        map.insert("home".to_string(), 5);
+        map.insert("art".to_string(), 3);
+        let tags = sort_tags(map);
+        assert_eq!(
+            tags,
+            vec![
+                Tag { name: "home".into(), count: 5 },
+                // Equal counts fall back to name order: art before work.
+                Tag { name: "art".into(), count: 3 },
+                Tag { name: "work".into(), count: 3 },
+            ]
+        );
+    }
+
+    #[test]
+    fn user_stats_defaults_when_no_tags() {
+        let stats: WireUserStats = serde_json::from_str("{}").unwrap();
+        assert!(stats.tag_count.is_empty());
     }
 
     #[test]

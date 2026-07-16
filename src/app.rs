@@ -18,6 +18,7 @@ use crate::config;
 use crate::runtime;
 use crate::ui::list::MemoList;
 use crate::ui::onboarding;
+use crate::ui::tags::TagList;
 
 /// Build the main window and kick off credential loading.
 pub fn build_ui(app: &adw::Application) {
@@ -105,12 +106,27 @@ fn main_page(
     let settings = settings_view(app, nav, &client);
 
     let stack = adw::ViewStack::new();
+
+    // Tapping a tag filters the timeline by it and returns to the Memos view.
+    let tags = {
+        let memos = memos.clone();
+        let stack_weak = stack.downgrade();
+        TagList::new(client.clone(), move |tag| {
+            let name = tag.to_string();
+            if let Some(stack) = stack_weak.upgrade() {
+                stack.set_visible_child_name("memos");
+            }
+            memos.set_tag(&name);
+        })
+    };
+
     stack.add_titled_with_icon(
         memos.widget(),
         Some("memos"),
         "Memos",
         "document-edit-symbolic",
     );
+    stack.add_titled_with_icon(tags.widget(), Some("tags"), "Tags", "tag-symbolic");
     stack.add_titled_with_icon(
         &settings,
         Some("settings"),
@@ -161,10 +177,19 @@ fn main_page(
     toolbar.add_top_bar(&header);
     toolbar.add_bottom_bar(&switcher_bar);
 
-    // Refresh + add act on the memo list, and only make sense there.
+    // Refresh acts on whichever refreshable view is showing (Memos or Tags);
+    // add only makes sense on the memo list.
     refresh_btn.connect_clicked(clone!(
         #[strong] memos,
-        move |_| memos.refresh()
+        #[strong] tags,
+        #[strong] stack,
+        move |_| {
+            if stack.visible_child_name().as_deref() == Some("tags") {
+                tags.refresh();
+            } else {
+                memos.refresh();
+            }
+        }
     ));
     add_btn.connect_clicked(clone!(
         #[strong] memos,
@@ -200,20 +225,32 @@ fn main_page(
         }
     ));
 
-    // Hide the list-specific buttons on the Settings page.
+    // Show the right header buttons per view, and lazy-load the tag list the
+    // first time it's shown.
+    let tags_loaded = std::rc::Rc::new(std::cell::Cell::new(false));
     stack.connect_visible_child_name_notify(clone!(
         #[strong] refresh_btn,
         #[strong] add_btn,
         #[strong] archived_btn,
         #[strong] search_btn,
         #[strong] memos,
+        #[strong] tags,
+        #[strong] tags_loaded,
         move |stack| {
-            let on_memos = stack.visible_child_name().as_deref() == Some("memos");
-            refresh_btn.set_visible(on_memos);
+            let view = stack.visible_child_name();
+            let view = view.as_deref();
+            let on_memos = view == Some("memos");
+            let on_tags = view == Some("tags");
+            // Refresh works on both memo and tag views.
+            refresh_btn.set_visible(on_memos || on_tags);
             archived_btn.set_visible(on_memos);
             search_btn.set_visible(on_memos);
             // The add button is also hidden while viewing archived memos.
             add_btn.set_visible(on_memos && memos.state() == State::Normal);
+
+            if on_tags && !tags_loaded.replace(true) {
+                tags.refresh();
+            }
         }
     ));
 

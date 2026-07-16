@@ -39,7 +39,7 @@ pub fn build(memo: &MemoView) -> gtk::ListBoxRow {
         .spacing(6)
         .build();
 
-    let date = models::short_date(&memo.display_time);
+    let date = models::short_date(&memo.created);
     let meta_text = if date.is_empty() {
         memo.visibility.label().to_string()
     } else {

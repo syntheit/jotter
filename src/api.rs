@@ -106,10 +106,8 @@ struct WireMemo {
     state: State,
     #[serde(default)]
     snippet: String,
-    /// The display timestamp (RFC3339). Falls back to `create_time` server-side.
-    #[serde(default)]
-    display_time: Option<String>,
-    /// Creation timestamp; fallback for servers that don't send display_time.
+    /// Creation timestamp (RFC3339). (`display_time` was removed in v0.27; the
+    /// server no longer sends it, so creation time is the timestamp we show.)
     #[serde(default)]
     create_time: Option<String>,
 }
@@ -151,7 +149,8 @@ pub struct MemoView {
     pub pinned: bool,
     pub state: State,
     pub snippet: String,
-    pub display_time: String,
+    /// Creation timestamp (RFC3339), used for the row/detail date.
+    pub created: String,
 }
 
 impl From<WireMemo> for MemoView {
@@ -170,7 +169,7 @@ impl From<WireMemo> for MemoView {
             pinned: m.pinned,
             state: m.state,
             snippet: m.snippet,
-            display_time: m.display_time.or(m.create_time).unwrap_or_default(),
+            created: m.create_time.unwrap_or_default(),
         }
     }
 }

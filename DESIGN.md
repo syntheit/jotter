@@ -39,7 +39,8 @@ Memo object fields we care about:
 - `tags` - output only, parsed by the server from the content.
 - `pinned` - bool.
 - `state` - `NORMAL` / `ARCHIVED`.
-- `createTime`, `displayTime` - RFC3339 timestamps.
+- `createTime` - RFC3339 creation timestamp. (`displayTime` was removed in
+  v0.27, so creation time is the timestamp we display.)
 - `snippet` - server-computed plain-text preview.
 
 Pagination is token based (`nextPageToken`), unlike Linkding's offset. Tags are
@@ -81,7 +82,7 @@ Anchorage's row/badge styling.
 - `Client` - cloneable handle (`Arc` inside) holding a `reqwest::Client`, the
   base URL and the bearer token.
 - `MemoView` - an owned, `Clone` view of a memo for the UI (id, content,
-  visibility, tags, pinned, state, snippet, display time). Mirrors Anchorage's
+  visibility, tags, pinned, state, snippet, creation time). Mirrors Anchorage's
   `BookmarkView`.
 - `MemoDraft` - the compose/edit payload (content + visibility).
 - `Page` - `{ memos, next_page_token }` for token pagination.

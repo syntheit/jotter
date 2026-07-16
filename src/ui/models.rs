@@ -52,7 +52,7 @@ mod tests {
             pinned: false,
             state: State::Normal,
             snippet: snippet.into(),
-            display_time: String::new(),
+            created: String::new(),
         }
     }
 

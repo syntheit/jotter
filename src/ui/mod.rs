@@ -38,6 +38,10 @@ const APP_CSS: &str = "
     font-style: italic;
     color: alpha(@window_fg_color, 0.85);
 }
+.memo-md-task-done {
+    text-decoration: line-through;
+    color: alpha(@window_fg_color, 0.55);
+}
 .memo-md-code { font-family: monospace; }
 .memo-md-codeblock {
     padding: 8px;

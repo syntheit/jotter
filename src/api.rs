@@ -418,6 +418,18 @@ impl Client {
         self.patch(id, &body, "content,visibility").await
     }
 
+    /// Replace a memo's content only, leaving visibility and other fields
+    /// untouched. Used by the task-list checkbox toggle.
+    pub async fn set_content(&self, id: &str, content: String) -> Result<MemoView, ApiError> {
+        let body = MemoBody {
+            content: Some(content),
+            visibility: None,
+            pinned: None,
+            state: None,
+        };
+        self.patch(id, &body, "content").await
+    }
+
     /// Set a memo's pinned flag.
     pub async fn set_pinned(&self, id: &str, pinned: bool) -> Result<MemoView, ApiError> {
         let body = MemoBody {

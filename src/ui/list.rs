@@ -382,14 +382,59 @@ impl MemoList {
             return;
         };
 
-        // Capture the concrete memo id in the action callback so actions never
-        // depend on "which page is open" shared state (which the nav view can
-        // pop out from under us via the back button / swipe).
+        // Capture the concrete memo id in the callbacks so they never depend on
+        // "which page is open" shared state (which the nav view can pop out from
+        // under us via the back button / swipe).
         let this = self.clone();
-        let page = detail::page(&memo, move |action| {
-            this.handle_action(&id, action, true);
-        });
+        let action_id = id.clone();
+        let toggle_id = id.clone();
+        let toggle_this = self.clone();
+        let page = detail::page(
+            &memo,
+            move |action| this.handle_action(&action_id, action, true),
+            move |index, checked| toggle_this.toggle_task(&toggle_id, index, checked),
+        );
         self.inner.nav.push(&page);
+    }
+
+    /// Flip the memo's `index`-th task-list checkbox to `checked`, PATCH the new
+    /// content, and refresh. On success the stored model is updated so a later
+    /// re-open of the detail page reflects the change; on failure the detail page
+    /// is rebuilt to revert the optimistic checkbox toggle.
+    fn toggle_task(&self, id: &str, index: usize, checked: bool) {
+        let Some(memo) = self.inner.memos.borrow().get(id).cloned() else {
+            return;
+        };
+        let Some(content) = super::markdown::toggle_task_line(&memo.content, index, checked) else {
+            return;
+        };
+        // No-op if the flip changed nothing (e.g. already in the target state).
+        if content == memo.content {
+            return;
+        }
+
+        let client = self.inner.client.clone();
+        let id = id.to_string();
+        let this = self.clone();
+        runtime::spawn(
+            async move { client.set_content(&id, content).await },
+            move |result| match result {
+                Ok(updated) => {
+                    this.inner
+                        .memos
+                        .borrow_mut()
+                        .insert(updated.id.clone(), updated);
+                    this.refresh();
+                }
+                Err(err) => {
+                    super::toast(&this.inner.toasts, &err.to_string());
+                    // Rebuild the detail page so its checkboxes match the server
+                    // (the optimistic toggle didn't stick).
+                    this.inner.nav.pop();
+                    this.open_detail(memo.id.clone());
+                }
+            },
+        );
     }
 
     /// Handle a menu action for the memo `id`, from either a list row

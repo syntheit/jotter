@@ -31,6 +31,16 @@ pub enum Block {
         marker: String,
         markup: String,
     },
+    /// A task-list item (`- [ ]` / `- [x]`): `depth` is the nesting level,
+    /// `checked` its state, `markup` the inline content, and `index` its 0-based
+    /// position among *all* task items in the document — the key the toggle
+    /// transform uses to find the matching source line.
+    TaskItem {
+        depth: u8,
+        checked: bool,
+        index: usize,
+        markup: String,
+    },
     /// A block quote line of inline Pango markup.
     Quote(String),
     /// A verbatim code block (fenced or indented). Not Pango markup.
@@ -142,6 +152,7 @@ impl Inline {
 pub fn blocks(markdown: &str) -> Vec<Block> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TASKLISTS);
     let parser = Parser::new_ext(markdown, options);
 
     let mut out: Vec<Block> = Vec::new();
@@ -156,6 +167,12 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
     // text is flushed at the first of: a nested list starting, or the item
     // ending — so parents emit before their children (document order).
     let mut item_open = false;
+    // The checkbox state for the current item if it is a task item, else None.
+    // A `TaskListMarker` event sets this at the start of a task item's text.
+    let mut task: Option<bool> = None;
+    // Running count of task items emitted so far, so each `TaskItem` carries a
+    // stable document-wide index matching its Nth source task line.
+    let mut task_index: usize = 0;
     // Verbatim code-block accumulator.
     let mut code: Option<String> = None;
 
@@ -173,7 +190,7 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
             Event::Start(Tag::Paragraph) => {}
             Event::End(TagEnd::Paragraph) => {
                 if item_open {
-                    emit_item(&mut out, &mut inline, &mut lists);
+                    emit_item(&mut out, &mut inline, &mut lists, &mut task, &mut task_index);
                     item_open = false;
                 } else {
                     flush_paragraph(&mut out, &mut inline, in_quote);
@@ -184,7 +201,7 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
             Event::Start(Tag::List(start)) => {
                 // A nested list closes the enclosing item's own text.
                 if item_open {
-                    emit_item(&mut out, &mut inline, &mut lists);
+                    emit_item(&mut out, &mut inline, &mut lists, &mut task, &mut task_index);
                     item_open = false;
                 }
                 lists.push(start);
@@ -193,9 +210,12 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
                 lists.pop();
             }
             Event::Start(Tag::Item) => item_open = true,
+            // Emitted right after an item's start when it's a task item; records
+            // the checkbox state so the item is rendered as a real checkbox.
+            Event::TaskListMarker(checked) => task = Some(checked),
             Event::End(TagEnd::Item) => {
                 if item_open {
-                    emit_item(&mut out, &mut inline, &mut lists);
+                    emit_item(&mut out, &mut inline, &mut lists, &mut task, &mut task_index);
                     item_open = false;
                 }
             }
@@ -246,10 +266,34 @@ fn flush_paragraph(out: &mut Vec<Block>, inline: &mut Inline, in_quote: bool) {
     });
 }
 
-/// Emit the pending inline as a [`Block::ListItem`] for the innermost open
-/// list, advancing the ordinal for ordered lists. `lists` must be non-empty.
-fn emit_item(out: &mut Vec<Block>, inline: &mut Inline, lists: &mut [Option<u64>]) {
+/// Emit the pending inline as a list item for the innermost open list. A task
+/// item (`task` set) becomes a [`Block::TaskItem`] carrying the next task index;
+/// otherwise a [`Block::ListItem`], advancing the ordinal for ordered lists.
+/// `lists` must be non-empty. `task` is consumed (reset to `None`).
+fn emit_item(
+    out: &mut Vec<Block>,
+    inline: &mut Inline,
+    lists: &mut [Option<u64>],
+    task: &mut Option<bool>,
+    task_index: &mut usize,
+) {
     let depth = lists.len().saturating_sub(1) as u8;
+
+    // Task item: render as a checkbox, advancing the shared task counter. The
+    // ordinal of an enclosing ordered list is intentionally *not* consumed —
+    // task items are always bullet-style, matching the source `- [ ]` syntax.
+    if let Some(checked) = task.take() {
+        let index = *task_index;
+        *task_index += 1;
+        out.push(Block::TaskItem {
+            depth,
+            checked,
+            index,
+            markup: inline.take(),
+        });
+        return;
+    }
+
     let marker = match lists.last_mut() {
         Some(Some(n)) => {
             let marker = format!("{n}.");
@@ -265,6 +309,91 @@ fn emit_item(out: &mut Vec<Block>, inline: &mut Inline, lists: &mut [Option<u64>
     });
 }
 
+/// Find the checkbox marker span (`[ ]` / `[x]`) in a single source line if it
+/// is a Markdown task-list item: an optional-indent bullet (`-`, `*`, `+`) or
+/// ordered marker (`1.`), a space, then `[` `<state>` `]` and a trailing space.
+/// Returns the byte offset of the char between the brackets. Pure, no allocation.
+fn task_marker_offset(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    // Leading indentation.
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    // List bullet: `-`, `*`, `+`, or an ordered `<digits>.`/`<digits>)`.
+    if i < bytes.len() && matches!(bytes[i], b'-' | b'*' | b'+') {
+        i += 1;
+    } else {
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        // Need at least one digit followed by `.` or `)`.
+        if i == start || i >= bytes.len() || !matches!(bytes[i], b'.' | b')') {
+            return None;
+        }
+        i += 1;
+    }
+    // Exactly one space between the bullet and the checkbox.
+    if i >= bytes.len() || bytes[i] != b' ' {
+        return None;
+    }
+    i += 1;
+    // `[` <state char> `]` <space or end>. The state char is the toggle target.
+    if i + 2 >= bytes.len() || bytes[i] != b'[' || bytes[i + 2] != b']' {
+        return None;
+    }
+    let state = bytes[i + 1];
+    // Only genuine checkbox states (space, x, X); reject e.g. `[link]`.
+    if !matches!(state, b' ' | b'x' | b'X') {
+        return None;
+    }
+    // A checkbox is followed by a space (or the line ends).
+    let after = i + 3;
+    if after < bytes.len() && bytes[after] != b' ' {
+        return None;
+    }
+    Some(i + 1)
+}
+
+/// Flip the `nth` (0-based) task-list checkbox in `content` to `checked`,
+/// returning the rewritten content. Returns `None` if there is no such task line
+/// (nothing to change). Pure and unit-tested; the GTK layer PATCHes the result.
+///
+/// The index counts task lines in source order, matching [`Block::TaskItem`]'s
+/// `index`, so a toggled checkbox in the rendered view maps to the right line.
+pub fn toggle_task_line(content: &str, nth: usize, checked: bool) -> Option<String> {
+    let mut count = 0;
+    let mut out = String::with_capacity(content.len());
+    let mut found = false;
+    // Preserve the original line terminators (including a possible missing final
+    // newline) by splitting inclusively.
+    for line in content.split_inclusive('\n') {
+        // Split off the terminator (`\n`, `\r\n`, or none) so it survives the
+        // rewrite; only `body` is scanned for a checkbox.
+        let body = line
+            .strip_suffix('\n')
+            .map(|b| b.strip_suffix('\r').unwrap_or(b))
+            .unwrap_or(line);
+        let term = &line[body.len()..];
+        if !found {
+            if let Some(off) = task_marker_offset(body) {
+                if count == nth {
+                    out.push_str(&body[..off]);
+                    out.push(if checked { 'x' } else { ' ' });
+                    out.push_str(&body[off + 1..]);
+                    out.push_str(term);
+                    found = true;
+                    continue;
+                }
+                count += 1;
+            }
+        }
+        out.push_str(line);
+    }
+    found.then_some(out)
+}
+
 fn heading_level(level: HeadingLevel) -> u8 {
     match level {
         HeadingLevel::H1 => 1,
@@ -277,20 +406,28 @@ fn heading_level(level: HeadingLevel) -> u8 {
 }
 
 /// Build the rendered content widget for `markdown`: a vertical box of styled
-/// labels and code frames. Text is selectable; links are clickable.
-pub fn render(markdown: &str) -> gtk::Box {
+/// labels and code frames. Text is selectable and links are clickable. Task-list
+/// checkboxes are toggleable: activating one calls `on_toggle_task(index,
+/// checked)` with the task's document-wide index and its new state. The caller
+/// flips the source line (see [`toggle_task_line`]) and PATCHes the memo.
+/// `on_toggle_task` is shared across every checkbox.
+pub fn render<F>(markdown: &str, on_toggle_task: F) -> gtk::Box
+where
+    F: Fn(usize, bool) + 'static,
+{
+    let on_toggle: std::rc::Rc<dyn Fn(usize, bool)> = std::rc::Rc::new(on_toggle_task);
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
         .build();
 
     for block in blocks(markdown) {
-        container.append(&render_block(&block));
+        container.append(&render_block(&block, &on_toggle));
     }
     container
 }
 
-fn render_block(block: &Block) -> gtk::Widget {
+fn render_block(block: &Block, on_toggle: &std::rc::Rc<dyn Fn(usize, bool)>) -> gtk::Widget {
     match block {
         Block::Heading { level, markup } => {
             let label = markup_label(markup);
@@ -319,6 +456,33 @@ fn render_block(block: &Block) -> gtk::Widget {
             row.append(&bullet);
             let body = markup_label(markup);
             body.set_hexpand(true);
+            row.append(&body);
+            row.upcast()
+        }
+        Block::TaskItem {
+            depth,
+            checked,
+            index,
+            markup,
+        } => {
+            let row = gtk::Box::builder().spacing(6).build();
+            row.set_margin_start(i32::from(*depth) * 18);
+
+            let check = gtk::CheckButton::builder()
+                .active(*checked)
+                .valign(gtk::Align::Start)
+                .build();
+            let handler = on_toggle.clone();
+            let index = *index;
+            check.connect_toggled(move |c| handler(index, c.is_active()));
+            row.append(&check);
+
+            let body = markup_label(markup);
+            body.set_hexpand(true);
+            // Strike through completed tasks for a clear done/not-done contrast.
+            if *checked {
+                body.add_css_class("memo-md-task-done");
+            }
             row.append(&body);
             row.upcast()
         }
@@ -571,5 +735,128 @@ mod tests {
     fn empty_input_yields_no_blocks() {
         assert!(blocks("").is_empty());
         assert!(blocks("   \n\n  ").is_empty());
+    }
+
+    // --- Task-list checkboxes -----------------------------------------------
+
+    #[test]
+    fn task_items_parse_with_state_and_index() {
+        assert_eq!(
+            blocks("- [ ] todo\n- [x] done"),
+            vec![
+                Block::TaskItem {
+                    depth: 0,
+                    checked: false,
+                    index: 0,
+                    markup: "todo".into(),
+                },
+                Block::TaskItem {
+                    depth: 0,
+                    checked: true,
+                    index: 1,
+                    markup: "done".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn task_index_counts_only_task_items() {
+        // Plain bullets between task items must not consume a task index.
+        let bs = blocks("- [ ] a\n- plain\n- [x] b");
+        let tasks: Vec<(usize, bool)> = bs
+            .iter()
+            .filter_map(|b| match b {
+                Block::TaskItem { index, checked, .. } => Some((*index, *checked)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tasks, vec![(0, false), (1, true)]);
+        // The plain item is still a normal list item.
+        assert!(bs.iter().any(|b| matches!(b, Block::ListItem { .. })));
+    }
+
+    #[test]
+    fn uppercase_x_is_checked() {
+        assert!(matches!(
+            blocks("- [X] done").as_slice(),
+            [Block::TaskItem { checked: true, .. }]
+        ));
+    }
+
+    #[test]
+    fn toggle_checks_and_unchecks_by_index() {
+        let src = "- [ ] one\n- [ ] two\n- [ ] three";
+        assert_eq!(
+            toggle_task_line(src, 1, true).as_deref(),
+            Some("- [ ] one\n- [x] two\n- [ ] three")
+        );
+        let checked = "- [x] one\n- [x] two";
+        assert_eq!(
+            toggle_task_line(checked, 0, false).as_deref(),
+            Some("- [ ] one\n- [x] two")
+        );
+    }
+
+    #[test]
+    fn toggle_preserves_uppercase_and_content() {
+        // An uppercase `X` is normalized to lowercase `x` on re-check; unchecking
+        // clears it. Surrounding text and the bullet are untouched.
+        assert_eq!(
+            toggle_task_line("  - [X] item text", 0, false).as_deref(),
+            Some("  - [ ] item text")
+        );
+    }
+
+    #[test]
+    fn toggle_skips_non_task_lines() {
+        // Only genuine task lines are counted; prose and plain bullets are skipped.
+        let src = "intro\n- plain\n- [ ] real\ntrailing";
+        assert_eq!(
+            toggle_task_line(src, 0, true).as_deref(),
+            Some("intro\n- plain\n- [x] real\ntrailing")
+        );
+    }
+
+    #[test]
+    fn toggle_out_of_range_returns_none() {
+        assert_eq!(toggle_task_line("- [ ] only", 3, true), None);
+        assert_eq!(toggle_task_line("no tasks here", 0, true), None);
+        assert_eq!(toggle_task_line("", 0, true), None);
+    }
+
+    #[test]
+    fn toggle_preserves_crlf_and_final_newline() {
+        // CRLF terminators and a trailing newline must survive the rewrite.
+        assert_eq!(
+            toggle_task_line("- [ ] a\r\n- [ ] b\r\n", 0, true).as_deref(),
+            Some("- [x] a\r\n- [ ] b\r\n")
+        );
+    }
+
+    #[test]
+    fn task_marker_offset_matches_bullets_and_ordered() {
+        // Points at the char between the brackets for each valid form.
+        assert_eq!(task_marker_offset("- [ ] x"), Some(3));
+        assert_eq!(task_marker_offset("* [x] x"), Some(3));
+        assert_eq!(task_marker_offset("+ [ ] x"), Some(3));
+        assert_eq!(task_marker_offset("  - [ ] x"), Some(5));
+        assert_eq!(task_marker_offset("1. [ ] x"), Some(4));
+        // A checkbox may sit at end of line (no trailing text).
+        assert_eq!(task_marker_offset("- [x]"), Some(3));
+    }
+
+    #[test]
+    fn task_marker_offset_rejects_non_tasks() {
+        assert_eq!(task_marker_offset("- plain bullet"), None);
+        assert_eq!(task_marker_offset("just text"), None);
+        // A link, not a checkbox.
+        assert_eq!(task_marker_offset("- [label](url)"), None);
+        // Missing the space after the bullet.
+        assert_eq!(task_marker_offset("-[ ] x"), None);
+        // A non-checkbox char between the brackets.
+        assert_eq!(task_marker_offset("- [-] x"), None);
+        // Text immediately after `]` (no space) is not a checkbox.
+        assert_eq!(task_marker_offset("- [x]y"), None);
     }
 }

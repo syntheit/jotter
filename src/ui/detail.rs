@@ -15,17 +15,20 @@ use super::menu;
 
 /// Build a detail page for `memo`. `on_action` fires on the GTK thread when the
 /// user picks an action from the header (the dedicated Edit button or the
-/// overflow menu).
-pub fn page<F>(memo: &MemoView, on_action: F) -> adw::NavigationPage
+/// overflow menu). `on_toggle_task` fires when a task-list checkbox is toggled,
+/// with the task's 0-based document index and its new checked state.
+pub fn page<F, T>(memo: &MemoView, on_action: F, on_toggle_task: T) -> adw::NavigationPage
 where
     F: Fn(menu::Action) + 'static,
+    T: Fn(usize, bool) + 'static,
 {
     let on_action = std::rc::Rc::new(on_action);
 
     // --- Content -------------------------------------------------------------
     // Render the Markdown to styled, selectable widgets (headings, lists, code,
-    // quotes, links) — see [`super::markdown`].
-    let content = super::markdown::render(&memo.content);
+    // quotes, links) — see [`super::markdown`]. Task-list checkboxes are
+    // interactive: toggling one flips the source line and PATCHes the memo.
+    let content = super::markdown::render(&memo.content, on_toggle_task);
 
     let content_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)

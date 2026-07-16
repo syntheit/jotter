@@ -1,28 +1,24 @@
-//! Memo detail page: shows the full memo content with pin / archive / edit /
-//! delete actions. Pushed onto the app's `AdwNavigationView`.
+//! Memo detail page: shows the full memo content with a pin / edit / copy /
+//! archive / delete action menu. Pushed onto the app's `AdwNavigationView`.
 //!
-//! Actions are reported back to the list via a single [`Action`] callback; the
-//! list owns the client and the refresh logic, keeping this page presentational.
+//! Actions are reported back to the list via the shared [`menu::Action`]
+//! callback; the list owns the client and the refresh logic, keeping this page
+//! presentational. The same menu is reused on each list row (see
+//! [`super::row`]).
 
 use adw::prelude::*;
 use gtk::glib::clone;
 
-use crate::api::{MemoView, State};
+use crate::api::MemoView;
 
-/// An action the user triggered on the detail page. The list handles it.
-#[derive(Clone)]
-pub enum Action {
-    Edit,
-    TogglePin,
-    ToggleArchive,
-    Delete,
-}
+use super::menu;
 
 /// Build a detail page for `memo`. `on_action` fires on the GTK thread when the
-/// user picks an action from the header menu.
+/// user picks an action from the header (the dedicated Edit button or the
+/// overflow menu).
 pub fn page<F>(memo: &MemoView, on_action: F) -> adw::NavigationPage
 where
-    F: Fn(Action) + 'static,
+    F: Fn(menu::Action) + 'static,
 {
     let on_action = std::rc::Rc::new(on_action);
 
@@ -67,85 +63,25 @@ where
     // --- Header + actions menu ----------------------------------------------
     let header = adw::HeaderBar::new();
 
+    // A dedicated Edit button keeps the most common action one tap away; the
+    // overflow menu carries the full set (pin/edit/copy/archive/delete).
     let edit_button = gtk::Button::builder()
         .icon_name("document-edit-symbolic")
         .tooltip_text("Edit")
         .build();
+    edit_button.connect_clicked(clone!(
+        #[strong]
+        on_action,
+        move |_| on_action(menu::Action::Edit)
+    ));
     header.pack_end(&edit_button);
 
     let menu_button = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .tooltip_text("More")
         .build();
-
-    // Build the action menu as buttons in a popover (so labels can be dynamic:
-    // Pin/Unpin, Archive/Unarchive).
-    let menu_pop = gtk::Popover::builder().build();
-    let menu_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .build();
-
-    let make = |label: &str, icon: &str| {
-        let b = gtk::Button::builder().css_classes(["flat"]).build();
-        let bx = gtk::Box::builder().spacing(8).build();
-        bx.append(&gtk::Image::from_icon_name(icon));
-        bx.append(&gtk::Label::new(Some(label)));
-        b.set_child(Some(&bx));
-        b.set_halign(gtk::Align::Fill);
-        b
-    };
-
-    let pin_label = if memo.pinned { "Unpin" } else { "Pin" };
-    let pin_b = make(pin_label, "view-pin-symbolic");
-
-    let (archive_label, archive_icon) = if memo.state == State::Archived {
-        ("Unarchive", "view-restore-symbolic")
-    } else {
-        ("Archive", "folder-download-symbolic")
-    };
-    let archive_b = make(archive_label, archive_icon);
-
-    let delete_b = make("Delete", "edit-delete-symbolic");
-    delete_b.add_css_class("destructive-action");
-
-    menu_box.append(&pin_b);
-    menu_box.append(&archive_b);
-    menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    menu_box.append(&delete_b);
-    menu_pop.set_child(Some(&menu_box));
-    menu_button.set_popover(Some(&menu_pop));
+    menu_button.set_popover(Some(&menu::popover(memo, move |action| on_action(action))));
     header.pack_end(&menu_button);
-
-    // Wire actions. Each closes the popover, then reports the action up.
-    edit_button.connect_clicked(clone!(
-        #[strong] on_action,
-        move |_| on_action(Action::Edit)
-    ));
-    pin_b.connect_clicked(clone!(
-        #[strong] on_action,
-        #[strong] menu_pop,
-        move |_| {
-            menu_pop.popdown();
-            on_action(Action::TogglePin);
-        }
-    ));
-    archive_b.connect_clicked(clone!(
-        #[strong] on_action,
-        #[strong] menu_pop,
-        move |_| {
-            menu_pop.popdown();
-            on_action(Action::ToggleArchive);
-        }
-    ));
-    delete_b.connect_clicked(clone!(
-        #[strong] on_action,
-        #[strong] menu_pop,
-        move |_| {
-            menu_pop.popdown();
-            on_action(Action::Delete);
-        }
-    ));
 
     let toolbar = adw::ToolbarView::builder().content(&scroller).build();
     toolbar.add_top_bar(&header);

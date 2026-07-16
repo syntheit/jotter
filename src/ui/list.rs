@@ -14,7 +14,7 @@ use crate::api::{Client, MemoView, State};
 use crate::filter::MemoFilter;
 use crate::runtime;
 
-use super::{compose, detail, row};
+use super::{compose, detail, menu, row};
 
 /// A self-contained memo list widget + its state.
 #[derive(Clone)]
@@ -355,7 +355,14 @@ impl MemoList {
 
     fn append_page(&self, memos: Vec<MemoView>) {
         for m in memos {
-            let row = row::build(&m);
+            // Capture the concrete memo id in the row's menu callback so each
+            // action targets *this* memo, never stale shared state — the same
+            // pitfall guarded against in `open_detail`.
+            let this = self.clone();
+            let id = m.id.clone();
+            let row = row::build(&m, move |action| {
+                this.handle_action(&id, action, false);
+            });
             self.inner.listbox.append(&row);
             self.inner.memos.borrow_mut().insert(m.id.clone(), m);
         }
@@ -380,19 +387,22 @@ impl MemoList {
         // pop out from under us via the back button / swipe).
         let this = self.clone();
         let page = detail::page(&memo, move |action| {
-            this.handle_detail_action(&id, action);
+            this.handle_action(&id, action, true);
         });
         self.inner.nav.push(&page);
     }
 
-    /// Handle an action from a detail page for the memo `id`.
-    fn handle_detail_action(&self, id: &str, action: detail::Action) {
+    /// Handle a menu action for the memo `id`, from either a list row
+    /// (`from_detail = false`) or an open detail page (`from_detail = true`).
+    /// When the action came from the detail page the detail view is popped on
+    /// success, since its content is now stale; row actions just refresh.
+    fn handle_action(&self, id: &str, action: menu::Action, from_detail: bool) {
         let Some(memo) = self.inner.memos.borrow().get(id).cloned() else {
             return;
         };
 
         match action {
-            detail::Action::Edit => {
+            menu::Action::Edit => {
                 let this = self.clone();
                 compose::open_edit(
                     &self.content,
@@ -402,26 +412,38 @@ impl MemoList {
                         #[strong] this,
                         move |msg| {
                             super::toast(&this.inner.toasts, &msg);
-                            // Pop the detail page (its content is now stale) and reload.
-                            this.inner.nav.pop();
+                            // The edited memo is now stale; pop the detail page
+                            // (if it's the open one) and reload.
+                            if from_detail {
+                                this.inner.nav.pop();
+                            }
                             this.refresh();
                         }
                     ),
                 );
             }
-            detail::Action::TogglePin => self.toggle_pin(id, !memo.pinned),
-            detail::Action::ToggleArchive => {
+            menu::Action::TogglePin => self.toggle_pin(id, !memo.pinned, from_detail),
+            menu::Action::Copy => self.copy_content(&memo),
+            menu::Action::ToggleArchive => {
                 let target = match memo.state {
                     State::Archived => State::Normal,
                     _ => State::Archived,
                 };
-                self.apply_state(id, target);
+                self.apply_state(id, target, memo.state, from_detail);
             }
-            detail::Action::Delete => self.confirm_delete(id),
+            menu::Action::Delete => self.confirm_delete(id, from_detail),
         }
     }
 
-    fn toggle_pin(&self, id: &str, pinned: bool) {
+    /// Copy the memo's content to the system clipboard.
+    fn copy_content(&self, memo: &MemoView) {
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.clipboard().set_text(&memo.content);
+            super::toast(&self.inner.toasts, "Copied to clipboard");
+        }
+    }
+
+    fn toggle_pin(&self, id: &str, pinned: bool, close_detail: bool) {
         let client = self.inner.client.clone();
         let id = id.to_string();
         let this = self.clone();
@@ -430,7 +452,9 @@ impl MemoList {
             move |result| match result {
                 Ok(_) => {
                     super::toast(&this.inner.toasts, if pinned { "Pinned" } else { "Unpinned" });
-                    this.inner.nav.pop();
+                    if close_detail {
+                        this.inner.nav.pop();
+                    }
                     this.refresh();
                 }
                 Err(err) => super::toast(&this.inner.toasts, &err.to_string()),
@@ -438,21 +462,20 @@ impl MemoList {
         );
     }
 
-    /// Archive or unarchive the memo `id` on the server, then refresh.
-    fn apply_state(&self, id: &str, state: State) {
+    /// Archive or restore the memo `id` on the server, then refresh. `prev` is
+    /// the memo's state before the toggle, used to pick the confirmation toast.
+    fn apply_state(&self, id: &str, target: State, prev: State, close_detail: bool) {
         let client = self.inner.client.clone();
         let id = id.to_string();
         let this = self.clone();
         runtime::spawn(
-            async move { client.set_state(&id, state).await },
+            async move { client.set_state(&id, target).await },
             move |result| match result {
                 Ok(_) => {
-                    let msg = match state {
-                        State::Archived => "Archived",
-                        _ => "Unarchived",
-                    };
-                    super::toast(&this.inner.toasts, msg);
-                    this.inner.nav.pop();
+                    super::toast(&this.inner.toasts, menu::archive_toast(prev));
+                    if close_detail {
+                        this.inner.nav.pop();
+                    }
                     this.refresh();
                 }
                 Err(err) => super::toast(&this.inner.toasts, &err.to_string()),
@@ -460,7 +483,7 @@ impl MemoList {
         );
     }
 
-    fn confirm_delete(&self, id: &str) {
+    fn confirm_delete(&self, id: &str, close_detail: bool) {
         let dialog = adw::AlertDialog::builder()
             .heading("Delete memo?")
             .body("This memo will be permanently deleted.")
@@ -475,13 +498,13 @@ impl MemoList {
         let id = id.to_string();
         dialog.connect_response(None, move |_, response| {
             if response == "delete" {
-                this.do_delete(&id);
+                this.do_delete(&id, close_detail);
             }
         });
         dialog.present(Some(&self.content));
     }
 
-    fn do_delete(&self, id: &str) {
+    fn do_delete(&self, id: &str, close_detail: bool) {
         let client = self.inner.client.clone();
         let id = id.to_string();
         let this = self.clone();
@@ -490,7 +513,9 @@ impl MemoList {
             move |result| match result {
                 Ok(()) => {
                     super::toast(&this.inner.toasts, "Memo deleted");
-                    this.inner.nav.pop();
+                    if close_detail {
+                        this.inner.nav.pop();
+                    }
                     this.refresh();
                 }
                 Err(err) => super::toast(&this.inner.toasts, &err.to_string()),

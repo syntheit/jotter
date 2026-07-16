@@ -1,23 +1,27 @@
 //! A single memo list row: a content preview, a date · visibility meta line,
-//! and tag / status badges. Built as a plain `gtk::ListBoxRow` (an
-//! `AdwActionRow` is too constrained for the multi-line + badges layout).
+//! tag / status badges, and a trailing overflow (⋮) action menu. Built as a
+//! plain `gtk::ListBoxRow` (an `AdwActionRow` is too constrained for the
+//! multi-line + badges + trailing-button layout).
 
 use gtk::prelude::*;
 
 use crate::api::{MemoView, Visibility};
 
-use super::models;
+use super::{menu, models};
 
 /// Build a list row for `memo`. The returned row carries the memo id in its
-/// `widget_name` so activation handlers can recover it.
-pub fn build(memo: &MemoView) -> gtk::ListBoxRow {
-    let vbox = gtk::Box::builder()
+/// `widget_name` so activation handlers can recover it. `on_action` fires when
+/// the user picks an entry from the row's ⋮ menu; the concrete `memo` is
+/// captured per-row so the action always targets the right memo regardless of
+/// later list changes.
+pub fn build<F>(memo: &MemoView, on_action: F) -> gtk::ListBoxRow
+where
+    F: Fn(menu::Action) + 'static,
+{
+    let text = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(4)
-        .margin_top(10)
-        .margin_bottom(10)
-        .margin_start(12)
-        .margin_end(12)
+        .hexpand(true)
         .build();
 
     // Row 1: content preview (up to 3 lines).
@@ -31,7 +35,7 @@ pub fn build(memo: &MemoView) -> gtk::ListBoxRow {
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
     preview.add_css_class("memo-snippet");
-    vbox.append(&preview);
+    text.append(&preview);
 
     // Row 2: date · visibility + badges.
     let meta = gtk::Box::builder()
@@ -68,9 +72,32 @@ pub fn build(memo: &MemoView) -> gtk::ListBoxRow {
         meta.append(&badge(&format!("#{tag}"), None));
     }
 
-    vbox.append(&meta);
+    text.append(&meta);
 
-    let row = gtk::ListBoxRow::builder().child(&vbox).build();
+    // Trailing ⋮ overflow menu, reusing the shared action popover so the row and
+    // the detail page expose the same actions (MoeMemos-style). The MenuButton
+    // owns the popover and unparents it when the row is dropped.
+    let menu_button = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Actions")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    menu_button.set_popover(Some(&menu::popover(memo, on_action)));
+
+    // The row body (text) and the trailing menu button, side by side.
+    let hbox = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    hbox.append(&text);
+    hbox.append(&menu_button);
+
+    let row = gtk::ListBoxRow::builder().child(&hbox).build();
     row.set_widget_name(&memo.id);
     row
 }

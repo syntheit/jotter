@@ -6,6 +6,7 @@ pub mod compose;
 pub mod detail;
 pub mod list;
 pub mod markdown;
+pub mod menu;
 pub mod models;
 pub mod onboarding;
 pub mod row;

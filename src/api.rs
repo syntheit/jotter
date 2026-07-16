@@ -313,13 +313,22 @@ impl Client {
 
     /// List memos for `state`, one page. Pass the previous page's
     /// `next_page_token` to page forward (empty string for the first page).
-    /// Results are ordered pinned-first then newest-first.
-    pub async fn list(&self, state: State, page_token: &str) -> Result<Page, ApiError> {
+    /// `filter` is an optional CEL expression (see [`crate::filter`]) for
+    /// search / tag filtering. Results are ordered pinned-first then newest-first.
+    pub async fn list(
+        &self,
+        state: State,
+        filter: Option<&str>,
+        page_token: &str,
+    ) -> Result<Page, ApiError> {
         let mut query: Vec<(&str, String)> = vec![
             ("pageSize", PAGE_SIZE.to_string()),
             ("state", state.list_param().to_string()),
             ("orderBy", "pinned desc, create_time desc".to_string()),
         ];
+        if let Some(cel) = filter {
+            query.push(("filter", cel.to_string()));
+        }
         if !page_token.is_empty() {
             query.push(("pageToken", page_token.to_string()));
         }

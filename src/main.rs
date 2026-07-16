@@ -6,6 +6,7 @@
 mod api;
 mod app;
 mod config;
+mod filter;
 mod runtime;
 mod ui;
 

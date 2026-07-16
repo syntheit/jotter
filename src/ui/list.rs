@@ -11,6 +11,7 @@ use adw::prelude::*;
 use gtk::glib::clone;
 
 use crate::api::{Client, MemoView, State};
+use crate::filter::MemoFilter;
 use crate::runtime;
 
 use super::{compose, detail, row};
@@ -32,8 +33,11 @@ struct Inner {
     spinner: gtk::Spinner,
     empty: adw::StatusPage,
     toasts: adw::ToastOverlay,
+    search_bar: gtk::SearchBar,
     // Which memos the list is showing: NORMAL (active) or ARCHIVED.
     state: Cell<State>,
+    // Active search / tag filter, rendered to a CEL `filter` on each request.
+    filter: RefCell<MemoFilter>,
     // id -> full memo, so actions can read the current model without refetch.
     memos: RefCell<HashMap<String, MemoView>>,
     // The next page token; empty means "no more pages" or "not loaded yet".
@@ -86,10 +90,22 @@ impl MemoList {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&stack));
 
+        // Search bar above the list, hidden until toggled from the header.
+        let search_entry = gtk::SearchEntry::builder()
+            .placeholder_text("Search memos")
+            .hexpand(true)
+            .build();
+        let search_bar = gtk::SearchBar::builder()
+            .child(&search_entry)
+            .build();
+
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
+        content.append(&search_bar);
         content.append(&toasts);
+        // Type-ahead: typing anywhere in the list reveals the search bar.
+        search_bar.set_key_capture_widget(Some(&content));
 
         let inner = Rc::new(Inner {
             client,
@@ -99,7 +115,9 @@ impl MemoList {
             spinner,
             empty,
             toasts,
+            search_bar,
             state: Cell::new(State::Normal),
+            filter: RefCell::new(MemoFilter::default()),
             memos: RefCell::new(HashMap::new()),
             next_token: RefCell::new(String::new()),
             exhausted: Cell::new(false),
@@ -109,12 +127,19 @@ impl MemoList {
         let this = MemoList { content, inner };
         this.wire_pagination(&scroller);
         this.wire_row_activation();
+        this.wire_search(&search_entry);
         this
     }
 
     /// The content widget to embed as a view-stack child.
     pub fn widget(&self) -> &gtk::Box {
         &self.content
+    }
+
+    /// The embedded search bar, exposed so the shell can bind a header toggle
+    /// to its `search-mode-enabled` property.
+    pub fn search_bar(&self) -> &gtk::SearchBar {
+        &self.inner.search_bar
     }
 
     /// The state (active / archived) the list is currently showing.
@@ -133,8 +158,33 @@ impl MemoList {
         self.refresh();
     }
 
+    /// Set the free-text search term and reload. A no-op when unchanged, so
+    /// repeated `changed` signals with the same text don't refetch.
+    pub fn set_search(&self, term: &str) {
+        {
+            let mut filter = self.inner.filter.borrow_mut();
+            if filter.search == term {
+                return;
+            }
+            filter.search = term.to_string();
+        }
+        self.update_empty_text();
+        self.refresh();
+    }
+
     /// Point the empty-state page at the right message for the current view.
     fn update_empty_text(&self) {
+        // An active search/tag filter turns "no memos" into "no results".
+        if !self.inner.filter.borrow().is_empty() {
+            self.inner
+                .empty
+                .set_icon_name(Some("edit-find-symbolic"));
+            self.inner.empty.set_title("No results");
+            self.inner
+                .empty
+                .set_description(Some("No memos match the current filter."));
+            return;
+        }
         match self.inner.state.get() {
             State::Archived => {
                 self.inner.empty.set_icon_name(Some("user-trash-symbolic"));
@@ -204,6 +254,16 @@ impl MemoList {
         });
     }
 
+    fn wire_search(&self, entry: &gtk::SearchEntry) {
+        // `search-changed` already debounces keystrokes (~150ms), so we can
+        // refresh on each emission; `set_search` no-ops when the term is
+        // unchanged. Hiding the bar clears the entry, which reloads unfiltered.
+        let this = self.clone();
+        entry.connect_search_changed(move |entry| {
+            this.set_search(entry.text().trim());
+        });
+    }
+
     fn load_more(&self) {
         if self.inner.loading.get() || self.inner.exhausted.get() {
             return;
@@ -231,10 +291,11 @@ impl MemoList {
         let token = self.inner.next_token.borrow().clone();
         let client = self.inner.client.clone();
         let state = self.inner.state.get();
+        let cel = self.inner.filter.borrow().to_cel();
 
         let this = self.clone();
         runtime::spawn(
-            async move { client.list(state, &token).await },
+            async move { client.list(state, cel.as_deref(), &token).await },
             move |result| {
                 this.inner.loading.set(false);
                 this.inner.spinner.stop();

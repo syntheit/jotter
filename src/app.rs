@@ -136,6 +136,12 @@ fn main_page(
         .tooltip_text("Show archived")
         .build();
 
+    // Reveal / hide the search bar over the timeline.
+    let search_btn = gtk::ToggleButton::builder()
+        .icon_name("edit-find-symbolic")
+        .tooltip_text("Search")
+        .build();
+
     let switcher_title = adw::ViewSwitcher::builder()
         .stack(&stack)
         .policy(adw::ViewSwitcherPolicy::Wide)
@@ -147,6 +153,7 @@ fn main_page(
     header.pack_end(&add_btn);
     header.pack_end(&refresh_btn);
     header.pack_end(&archived_btn);
+    header.pack_start(&search_btn);
 
     let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
 
@@ -163,6 +170,14 @@ fn main_page(
         #[strong] memos,
         move |_| memos.open_compose()
     ));
+
+    // Keep the search toggle and the list's search bar in lock-step, so closing
+    // the bar with Escape untoggles the button and vice-versa.
+    search_btn
+        .bind_property("active", memos.search_bar(), "search-mode-enabled")
+        .bidirectional()
+        .sync_create()
+        .build();
 
     // Toggle switches the timeline between active and archived memos. Composing
     // a new memo only makes sense in the active view, so hide + when archived.
@@ -190,11 +205,13 @@ fn main_page(
         #[strong] refresh_btn,
         #[strong] add_btn,
         #[strong] archived_btn,
+        #[strong] search_btn,
         #[strong] memos,
         move |stack| {
             let on_memos = stack.visible_child_name().as_deref() == Some("memos");
             refresh_btn.set_visible(on_memos);
             archived_btn.set_visible(on_memos);
+            search_btn.set_visible(on_memos);
             // The add button is also hidden while viewing archived memos.
             add_btn.set_visible(on_memos && memos.state() == State::Normal);
         }

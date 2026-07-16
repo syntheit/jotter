@@ -33,6 +33,10 @@ async-channel = "2"
 # Secret storage (access token) via the Secret Service over D-Bus.
 oo7 = "0.6"
 
+# Markdown parsing for the detail view. Core parser only (no HTML output);
+# we render the events to Pango markup / GTK widgets ourselves.
+pulldown-cmark = { version = "0.13.4", default-features = false }
+
 # Misc.
 url = "2"
 thiserror = "2"

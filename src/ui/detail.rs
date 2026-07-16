@@ -27,18 +27,9 @@ where
     let on_action = std::rc::Rc::new(on_action);
 
     // --- Content -------------------------------------------------------------
-    // We show the raw Markdown in a read-only, selectable label. A full Markdown
-    // renderer is out of scope (see DESIGN.md non-goals); monospace keeps the
-    // structure legible.
-    let content = gtk::Label::builder()
-        .label(&memo.content)
-        .halign(gtk::Align::Start)
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .selectable(true)
-        .build();
-    content.add_css_class("memo-content");
+    // Render the Markdown to styled, selectable widgets (headings, lists, code,
+    // quotes, links) — see [`super::markdown`].
+    let content = super::markdown::render(&memo.content);
 
     let content_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)

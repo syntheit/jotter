@@ -5,6 +5,7 @@
 pub mod compose;
 pub mod detail;
 pub mod list;
+pub mod markdown;
 pub mod models;
 pub mod onboarding;
 pub mod row;
@@ -25,6 +26,21 @@ const APP_CSS: &str = "
 .memo-snippet { font-size: 1.0em; }
 .memo-meta { font-size: 0.85em; }
 .memo-content { font-family: monospace; }
+.memo-md-heading { font-weight: bold; }
+.memo-md-h1 { font-size: 1.5em; }
+.memo-md-h2 { font-size: 1.3em; }
+.memo-md-h3 { font-size: 1.15em; }
+.memo-md-quote {
+    padding-left: 10px;
+    border-left: 3px solid alpha(@accent_bg_color, 0.5);
+    font-style: italic;
+    color: alpha(@window_fg_color, 0.85);
+}
+.memo-md-code { font-family: monospace; }
+.memo-md-codeblock {
+    padding: 8px;
+    background-color: alpha(@window_fg_color, 0.06);
+}
 ";
 
 /// Install the app stylesheet. Call once at application startup.

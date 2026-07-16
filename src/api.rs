@@ -106,6 +106,10 @@ struct WireMemo {
     state: State,
     #[serde(default)]
     snippet: String,
+    /// Attachments (images/files) linked to the memo, inline on the Memo message
+    /// since v0.27. Empty when the memo has none.
+    #[serde(default)]
+    attachments: Vec<WireAttachment>,
     /// Creation timestamp (RFC3339). (`display_time` was removed in v0.27; the
     /// server no longer sends it, so creation time is the timestamp we show.)
     #[serde(default)]
@@ -166,6 +170,108 @@ pub struct Tag {
     pub count: i32,
 }
 
+/// Percent-encode a single URL path segment. RFC 3986 "unreserved" characters
+/// and a few sub-delims safe in a path pass through; everything else (spaces,
+/// `/`, `?`, `#`, `%`, non-ASCII, controls) is `%XX`-escaped. Pure and
+/// unit-tested; used to place an attachment's filename into its blob URL safely.
+fn encode_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for &byte in segment.as_bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'.'
+            | b'_'
+            | b'~'
+            | b'!'
+            | b'$'
+            | b'&'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*'
+            | b'+'
+            | b','
+            | b';'
+            | b'=' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Build the server blob URL for an attachment: `{base}/file/attachments/{uid}/
+/// {filename}` (filename percent-encoded), with `?thumbnail=true` when a
+/// thumbnail is wanted. `base` must be the origin without a trailing slash. Pure.
+fn attachment_blob_url(base: &str, uid: &str, filename: &str, thumbnail: bool) -> String {
+    let mut url = format!(
+        "{base}/file/attachments/{}/{}",
+        encode_path_segment(uid),
+        encode_path_segment(filename),
+    );
+    if thumbnail {
+        url.push_str("?thumbnail=true");
+    }
+    url
+}
+
+/// The wire representation of an attachment (Memos ≥0.27; formerly "resource").
+/// We keep only the fields the UI needs; `content`/`motionMedia`/etc. are
+/// ignored. `name` is `attachments/{uid}`; `type` is the MIME type.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireAttachment {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    filename: String,
+    /// MIME type. The proto field is literally `type`.
+    #[serde(default, rename = "type")]
+    mime_type: String,
+    /// Set only for externally-stored attachments (S3 etc.); when present the
+    /// blob lives at this absolute URL rather than the server's `/file` route.
+    #[serde(default)]
+    external_link: String,
+}
+
+/// An owned, cloneable view of an attachment for the UI layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    /// Attachment uid (the part after `attachments/`), used to build the blob URL.
+    pub uid: String,
+    pub filename: String,
+    /// MIME type, e.g. `image/png`.
+    pub mime_type: String,
+    /// External URL when the attachment is stored off-server, else empty.
+    pub external_link: String,
+}
+
+impl Attachment {
+    /// Whether this attachment is a displayable image (its MIME type is
+    /// `image/*`). Pure so it's unit-testable.
+    pub fn is_image(&self) -> bool {
+        self.mime_type.to_ascii_lowercase().starts_with("image/")
+    }
+}
+
+impl From<WireAttachment> for Attachment {
+    fn from(a: WireAttachment) -> Self {
+        let uid = a
+            .name
+            .strip_prefix("attachments/")
+            .unwrap_or(&a.name)
+            .to_string();
+        Attachment {
+            uid,
+            filename: a.filename,
+            mime_type: a.mime_type,
+            external_link: a.external_link,
+        }
+    }
+}
+
 /// An owned, cloneable view of a memo for the UI layer.
 #[derive(Clone, Debug)]
 pub struct MemoView {
@@ -177,8 +283,18 @@ pub struct MemoView {
     pub pinned: bool,
     pub state: State,
     pub snippet: String,
+    /// Attachments linked to the memo (images/files).
+    pub attachments: Vec<Attachment>,
     /// Creation timestamp (RFC3339), used for the row/detail date.
     pub created: String,
+}
+
+impl MemoView {
+    /// The memo's image attachments, in order. Convenience for the row/detail
+    /// gallery, which only shows images inline.
+    pub fn image_attachments(&self) -> impl Iterator<Item = &Attachment> {
+        self.attachments.iter().filter(|a| a.is_image())
+    }
 }
 
 impl From<WireMemo> for MemoView {
@@ -197,6 +313,7 @@ impl From<WireMemo> for MemoView {
             pinned: m.pinned,
             state: m.state,
             snippet: m.snippet,
+            attachments: m.attachments.into_iter().map(Attachment::from).collect(),
             created: m.create_time.unwrap_or_default(),
         }
     }
@@ -291,6 +408,27 @@ impl Client {
     /// Build a full URL for an `/api/v1` path.
     fn url(&self, path: &str) -> String {
         format!("{}/api/v1{}", self.base_url, path)
+    }
+
+    /// The URL for an attachment's raw bytes. Externally-stored attachments
+    /// (`external_link` set) resolve to that URL directly; server-stored ones use
+    /// the `/file/attachments/{uid}/{filename}` blob route, with `?thumbnail=true`
+    /// for a server-generated image thumbnail. The blob endpoint honours the
+    /// bearer token (see [`Client::fetch_bytes`]).
+    pub fn attachment_url(&self, att: &Attachment, thumbnail: bool) -> String {
+        if !att.external_link.is_empty() {
+            return att.external_link.clone();
+        }
+        attachment_blob_url(&self.base_url, &att.uid, &att.filename, thumbnail)
+    }
+
+    /// Fetch raw bytes from a URL with the bearer token attached (used to load
+    /// attachment images). External URLs still get the header — harmless to a
+    /// third-party host and required for the server's own blob route.
+    pub async fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        let resp = self.auth(self.http.get(url)).send().await?;
+        let resp = Self::check(resp).await?;
+        Ok(resp.bytes().await?.to_vec())
     }
 
     /// Attach the bearer token to a request builder.
@@ -556,5 +694,120 @@ mod tests {
         let resp: WireListResponse = serde_json::from_str("{}").unwrap();
         assert!(resp.memos.is_empty());
         assert!(resp.next_page_token.is_empty());
+    }
+
+    // --- Attachments ---------------------------------------------------------
+
+    #[test]
+    fn attachment_parses_name_and_mime() {
+        let wire: WireAttachment = serde_json::from_str(
+            r#"{"name":"attachments/xyz","filename":"a.png","type":"image/png","size":"12"}"#,
+        )
+        .unwrap();
+        let att = Attachment::from(wire);
+        assert_eq!(att.uid, "xyz");
+        assert_eq!(att.filename, "a.png");
+        assert_eq!(att.mime_type, "image/png");
+        assert!(att.external_link.is_empty());
+        assert!(att.is_image());
+    }
+
+    #[test]
+    fn is_image_matches_only_image_mime() {
+        let img = |mime: &str| Attachment {
+            uid: "x".into(),
+            filename: "f".into(),
+            mime_type: mime.into(),
+            external_link: String::new(),
+        };
+        assert!(img("image/png").is_image());
+        assert!(img("image/jpeg").is_image());
+        // Case-insensitive.
+        assert!(img("IMAGE/GIF").is_image());
+        assert!(!img("application/pdf").is_image());
+        assert!(!img("text/plain").is_image());
+        assert!(!img("").is_image());
+    }
+
+    #[test]
+    fn memo_carries_and_filters_image_attachments() {
+        let wire: WireMemo = serde_json::from_str(
+            r#"{"name":"memos/m1","attachments":[
+                {"name":"attachments/a","filename":"pic.jpg","type":"image/jpeg","size":"1"},
+                {"name":"attachments/b","filename":"doc.pdf","type":"application/pdf","size":"2"}
+            ]}"#,
+        )
+        .unwrap();
+        let view = MemoView::from(wire);
+        assert_eq!(view.attachments.len(), 2);
+        let images: Vec<&str> = view
+            .image_attachments()
+            .map(|a| a.filename.as_str())
+            .collect();
+        assert_eq!(images, vec!["pic.jpg"]);
+    }
+
+    #[test]
+    fn memo_without_attachments_defaults_empty() {
+        let wire: WireMemo =
+            serde_json::from_str(r#"{"name":"memos/m1","content":"hi"}"#).unwrap();
+        let view = MemoView::from(wire);
+        assert!(view.attachments.is_empty());
+    }
+
+    #[test]
+    fn blob_url_uses_file_attachments_route() {
+        assert_eq!(
+            attachment_blob_url("https://memos.example", "abc", "photo.png", false),
+            "https://memos.example/file/attachments/abc/photo.png"
+        );
+    }
+
+    #[test]
+    fn blob_url_adds_thumbnail_param() {
+        assert_eq!(
+            attachment_blob_url("https://x", "id", "f.jpg", true),
+            "https://x/file/attachments/id/f.jpg?thumbnail=true"
+        );
+    }
+
+    #[test]
+    fn blob_url_percent_encodes_filename() {
+        // Spaces, slashes and other unsafe chars in a filename must not break the
+        // path or escape the segment.
+        assert_eq!(
+            attachment_blob_url("https://x", "id", "my file/x?.png", false),
+            "https://x/file/attachments/id/my%20file%2Fx%3F.png"
+        );
+    }
+
+    #[test]
+    fn encode_path_segment_leaves_safe_chars() {
+        assert_eq!(encode_path_segment("A-b_c.1~"), "A-b_c.1~");
+        assert_eq!(encode_path_segment("a b"), "a%20b");
+        assert_eq!(encode_path_segment("%/#?"), "%25%2F%23%3F");
+    }
+
+    #[test]
+    fn attachment_url_prefers_external_link() {
+        let client = Client::new("https://memos.example/", "tok");
+        let external = Attachment {
+            uid: "id".into(),
+            filename: "f.png".into(),
+            mime_type: "image/png".into(),
+            external_link: "https://cdn.example/f.png".into(),
+        };
+        assert_eq!(
+            client.attachment_url(&external, true),
+            "https://cdn.example/f.png"
+        );
+        let local = Attachment {
+            external_link: String::new(),
+            ..external
+        };
+        assert_eq!(
+            client.attachment_url(&local, false),
+            "https://memos.example/file/attachments/id/f.png"
+        );
     }
 }

@@ -5,7 +5,7 @@
 
 use gtk::prelude::*;
 
-use crate::api::{MemoView, Visibility};
+use crate::api::{Client, MemoView, Visibility};
 
 use super::{menu, models};
 
@@ -13,8 +13,8 @@ use super::{menu, models};
 /// `widget_name` so activation handlers can recover it. `on_action` fires when
 /// the user picks an entry from the row's ⋮ menu; the concrete `memo` is
 /// captured per-row so the action always targets the right memo regardless of
-/// later list changes.
-pub fn build<F>(memo: &MemoView, on_action: F) -> gtk::ListBoxRow
+/// later list changes. `client` loads inline image thumbnails.
+pub fn build<F>(client: &Client, memo: &MemoView, on_action: F) -> gtk::ListBoxRow
 where
     F: Fn(menu::Action) + 'static,
 {
@@ -73,6 +73,12 @@ where
     }
 
     text.append(&meta);
+
+    // Image-attachment thumbnails, if any, below the meta line. Tapping a
+    // thumbnail opens the full-size viewer (anchored to this row's text box).
+    if let Some(strip) = super::attachments::row_strip(client, memo, &text) {
+        text.append(&strip);
+    }
 
     // Trailing ⋮ overflow menu, reusing the shared action popover so the row and
     // the detail page expose the same actions (MoeMemos-style). The MenuButton

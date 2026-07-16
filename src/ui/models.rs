@@ -52,6 +52,7 @@ mod tests {
             pinned: false,
             state: State::Normal,
             snippet: snippet.into(),
+            attachments: vec![],
             created: String::new(),
         }
     }

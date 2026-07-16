@@ -9,15 +9,21 @@
 use adw::prelude::*;
 use gtk::glib::clone;
 
-use crate::api::MemoView;
+use crate::api::{Client, MemoView};
 
 use super::menu;
 
 /// Build a detail page for `memo`. `on_action` fires on the GTK thread when the
 /// user picks an action from the header (the dedicated Edit button or the
 /// overflow menu). `on_toggle_task` fires when a task-list checkbox is toggled,
-/// with the task's 0-based document index and its new checked state.
-pub fn page<F, T>(memo: &MemoView, on_action: F, on_toggle_task: T) -> adw::NavigationPage
+/// with the task's 0-based document index and its new checked state. `client` is
+/// used to load inline image attachments.
+pub fn page<F, T>(
+    client: &Client,
+    memo: &MemoView,
+    on_action: F,
+    on_toggle_task: T,
+) -> adw::NavigationPage
 where
     F: Fn(menu::Action) + 'static,
     T: Fn(usize, bool) + 'static,
@@ -39,6 +45,12 @@ where
         .margin_end(16)
         .build();
     content_box.append(&content);
+
+    // Image attachments, shown as a tap-to-enlarge thumbnail gallery below the
+    // content. The viewer dialog is anchored to this page's content box.
+    if let Some(gallery) = super::attachments::gallery(client, memo, &content_box) {
+        content_box.append(&gallery);
+    }
 
     // Tag chips, if any.
     if !memo.tags.is_empty() {

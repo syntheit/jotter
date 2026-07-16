@@ -360,7 +360,7 @@ impl MemoList {
             // pitfall guarded against in `open_detail`.
             let this = self.clone();
             let id = m.id.clone();
-            let row = row::build(&m, move |action| {
+            let row = row::build(&self.inner.client, &m, move |action| {
                 this.handle_action(&id, action, false);
             });
             self.inner.listbox.append(&row);
@@ -390,6 +390,7 @@ impl MemoList {
         let toggle_id = id.clone();
         let toggle_this = self.clone();
         let page = detail::page(
+            &self.inner.client,
             &memo,
             move |action| this.handle_action(&action_id, action, true),
             move |index, checked| toggle_this.toggle_task(&toggle_id, index, checked),

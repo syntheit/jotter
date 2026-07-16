@@ -2,6 +2,7 @@
 //! small enough that builder-pattern construction stays legible and keeps
 //! everything type-checked in one language.
 
+pub mod attachments;
 pub mod compose;
 pub mod detail;
 pub mod list;
@@ -41,6 +42,11 @@ const APP_CSS: &str = "
 .memo-md-task-done {
     text-decoration: line-through;
     color: alpha(@window_fg_color, 0.55);
+}
+.memo-attachment { padding: 0; }
+.memo-attachment-thumb {
+    border-radius: 8px;
+    background-color: alpha(@window_fg_color, 0.06);
 }
 .memo-md-code { font-family: monospace; }
 .memo-md-codeblock {

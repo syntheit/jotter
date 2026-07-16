@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="io.matv.Jotter" path="/io/matv/Jotter/">
+    <key name="server-url" type="s">
+      <default>''</default>
+      <summary>Memos server base URL</summary>
+      <description>
+        The base URL of the Memos instance (e.g. https://notes.example.com).
+        Stored here as a non-secret fallback; the access token lives in the
+        Secret Service.
+      </description>
+    </key>
+  </schema>
+</schemalist>

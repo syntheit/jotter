@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Jotter
+GenericName=Notes
+Comment=Write and browse your Memos notes
+Type=Application
+Categories=Office;Utility;TextEditor;
+Keywords=memo;memos;note;notes;jot;markdown;
+Exec=jotter
+Icon=io.matv.Jotter
+Terminal=false
+StartupNotify=true
+DBusActivatable=false

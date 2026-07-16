@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#33d17a"/>
+      <stop offset="1" stop-color="#26a269"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded-square backdrop, GNOME app-icon style -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="none" stroke="#1a7a4c" stroke-opacity="0.35" stroke-width="2"/>
+
+  <!-- Note sheet -->
+  <rect x="34" y="30" width="52" height="68" rx="7" fill="#ffffff"/>
+
+  <!-- Ruled lines on the sheet -->
+  <g stroke="#26a269" stroke-width="5" stroke-linecap="round">
+    <line x1="45" y1="47" x2="75" y2="47"/>
+    <line x1="45" y1="60" x2="75" y2="60"/>
+    <line x1="45" y1="73" x2="66" y2="73"/>
+  </g>
+
+  <!-- Pencil, laid diagonally across the lower-right, drawn over the sheet -->
+  <g transform="rotate(45 88 84)">
+    <rect x="80" y="52" width="16" height="52" rx="4" fill="#f6d32d"/>
+    <rect x="80" y="52" width="16" height="10" rx="4" fill="#e5a50a"/>
+    <path d="M80 104 l8 14 l8 -14 z" fill="#deddda"/>
+    <path d="M83.5 110.7 l4.5 7.3 l4.5 -7.3 z" fill="#3d3846"/>
+  </g>
+</svg>

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.matv.Jotter</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Jotter</name>
+  <summary>Write and browse your Memos notes</summary>
+
+  <description>
+    <p>
+      Jotter is a native GTK4/libadwaita client for Memos, the self-hosted
+      note-taking app. It is designed mobile-first for GNOME Shell Mobile and
+      adapts cleanly to the desktop.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Browse your memo timeline, newest first, with pinned memos on top</li>
+      <li>Write new memos in Markdown, with tags written inline as #tag</li>
+      <li>View, edit and delete memos</li>
+      <li>Pin, archive and unarchive memos</li>
+      <li>Set memo visibility (private, protected or public)</li>
+      <li>Credentials stored securely via the Secret Service</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.matv.Jotter.desktop</launchable>
+
+  <url type="homepage">https://github.com/syntheit/jotter</url>
+  <url type="bugtracker">https://github.com/syntheit/jotter/issues</url>
+  <url type="vcs-browser">https://github.com/syntheit/jotter</url>
+
+  <developer id="io.matv">
+    <name>Daniel Miller</name>
+  </developer>
+
+  <content_rating type="oars-1.1" />
+
+  <categories>
+    <category>Utility</category>
+    <category>Office</category>
+  </categories>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>touch</control>
+  </recommends>
+
+  <releases>
+    <release version="0.1.0" date="2026-07-15">
+      <description>
+        <p>Initial release: connect, browse, view, compose, edit, delete, pin and archive.</p>
+      </description>
+    </release>
+  </releases>
+</component>

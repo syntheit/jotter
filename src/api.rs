@@ -76,6 +76,17 @@ pub enum State {
     Unspecified,
 }
 
+impl State {
+    /// The `state` query-param value for `GET /api/v1/memos`. Anything that
+    /// isn't explicitly archived lists the active (`NORMAL`) timeline.
+    fn list_param(self) -> &'static str {
+        match self {
+            State::Archived => "ARCHIVED",
+            _ => "NORMAL",
+        }
+    }
+}
+
 /// The wire representation of a memo. We deserialize only the fields we use;
 /// unknown fields (attachments, relations, reactions, ...) are ignored.
 #[derive(Debug, Deserialize)]
@@ -305,13 +316,9 @@ impl Client {
     /// `next_page_token` to page forward (empty string for the first page).
     /// Results are ordered pinned-first then newest-first.
     pub async fn list(&self, state: State, page_token: &str) -> Result<Page, ApiError> {
-        let state_param = match state {
-            State::Archived => "ARCHIVED",
-            _ => "NORMAL",
-        };
         let mut query: Vec<(&str, String)> = vec![
             ("pageSize", PAGE_SIZE.to_string()),
-            ("state", state_param.to_string()),
+            ("state", state.list_param().to_string()),
             ("orderBy", "pinned desc, create_time desc".to_string()),
         ];
         if !page_token.is_empty() {
@@ -443,6 +450,15 @@ mod tests {
         assert_eq!(view.id, "abc123");
         assert_eq!(view.visibility, Visibility::Protected);
         assert_eq!(view.content, "hi #tag");
+    }
+
+    #[test]
+    fn state_list_param_maps_archived_and_active() {
+        assert_eq!(State::Archived.list_param(), "ARCHIVED");
+        assert_eq!(State::Normal.list_param(), "NORMAL");
+        // The unspecified fallback must still list the active timeline, never
+        // send an empty/invalid state.
+        assert_eq!(State::Unspecified.list_param(), "NORMAL");
     }
 
     #[test]

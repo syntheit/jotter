@@ -30,7 +30,10 @@ struct Inner {
     listbox: gtk::ListBox,
     stack: gtk::Stack,
     spinner: gtk::Spinner,
+    empty: adw::StatusPage,
     toasts: adw::ToastOverlay,
+    // Which memos the list is showing: NORMAL (active) or ARCHIVED.
+    state: Cell<State>,
     // id -> full memo, so actions can read the current model without refetch.
     memos: RefCell<HashMap<String, MemoView>>,
     // The next page token; empty means "no more pages" or "not loaded yet".
@@ -94,7 +97,9 @@ impl MemoList {
             listbox,
             stack,
             spinner,
+            empty,
             toasts,
+            state: Cell::new(State::Normal),
             memos: RefCell::new(HashMap::new()),
             next_token: RefCell::new(String::new()),
             exhausted: Cell::new(false),
@@ -110,6 +115,44 @@ impl MemoList {
     /// The content widget to embed as a view-stack child.
     pub fn widget(&self) -> &gtk::Box {
         &self.content
+    }
+
+    /// The state (active / archived) the list is currently showing.
+    pub fn state(&self) -> State {
+        self.inner.state.get()
+    }
+
+    /// Switch between active and archived memos, then reload. A no-op when
+    /// already showing `state`.
+    pub fn set_state(&self, state: State) {
+        if self.inner.state.get() == state {
+            return;
+        }
+        self.inner.state.set(state);
+        self.update_empty_text();
+        self.refresh();
+    }
+
+    /// Point the empty-state page at the right message for the current view.
+    fn update_empty_text(&self) {
+        match self.inner.state.get() {
+            State::Archived => {
+                self.inner.empty.set_icon_name(Some("user-trash-symbolic"));
+                self.inner.empty.set_title("No archived memos");
+                self.inner
+                    .empty
+                    .set_description(Some("Archived memos will show up here."));
+            }
+            _ => {
+                self.inner
+                    .empty
+                    .set_icon_name(Some("document-edit-symbolic"));
+                self.inner.empty.set_title("No memos");
+                self.inner
+                    .empty
+                    .set_description(Some("Write one with the + button."));
+            }
+        }
     }
 
     /// Reload from the first page.
@@ -187,10 +230,11 @@ impl MemoList {
 
         let token = self.inner.next_token.borrow().clone();
         let client = self.inner.client.clone();
+        let state = self.inner.state.get();
 
         let this = self.clone();
         runtime::spawn(
-            async move { client.list(State::Normal, &token).await },
+            async move { client.list(state, &token).await },
             move |result| {
                 this.inner.loading.set(false);
                 this.inner.spinner.stop();
@@ -273,7 +317,7 @@ impl MemoList {
                     State::Archived => State::Normal,
                     _ => State::Archived,
                 };
-                self.set_state(id, target);
+                self.apply_state(id, target);
             }
             detail::Action::Delete => self.confirm_delete(id),
         }
@@ -296,7 +340,8 @@ impl MemoList {
         );
     }
 
-    fn set_state(&self, id: &str, state: State) {
+    /// Archive or unarchive the memo `id` on the server, then refresh.
+    fn apply_state(&self, id: &str, state: State) {
         let client = self.inner.client.clone();
         let id = id.to_string();
         let this = self.clone();

@@ -13,7 +13,7 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
 
-use crate::api::Client;
+use crate::api::{Client, State};
 use crate::config;
 use crate::runtime;
 use crate::ui::list::MemoList;
@@ -130,6 +130,12 @@ fn main_page(
         .css_classes(["suggested-action"])
         .build();
 
+    // Toggle between active and archived memos.
+    let archived_btn = gtk::ToggleButton::builder()
+        .icon_name("user-trash-symbolic")
+        .tooltip_text("Show archived")
+        .build();
+
     let switcher_title = adw::ViewSwitcher::builder()
         .stack(&stack)
         .policy(adw::ViewSwitcherPolicy::Wide)
@@ -140,6 +146,7 @@ fn main_page(
         .build();
     header.pack_end(&add_btn);
     header.pack_end(&refresh_btn);
+    header.pack_end(&archived_btn);
 
     let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
 
@@ -157,14 +164,39 @@ fn main_page(
         move |_| memos.open_compose()
     ));
 
+    // Toggle switches the timeline between active and archived memos. Composing
+    // a new memo only makes sense in the active view, so hide + when archived.
+    archived_btn.connect_toggled(clone!(
+        #[strong] memos,
+        #[strong] add_btn,
+        move |btn| {
+            let archived = btn.is_active();
+            btn.set_tooltip_text(Some(if archived {
+                "Show active"
+            } else {
+                "Show archived"
+            }));
+            add_btn.set_visible(!archived);
+            memos.set_state(if archived {
+                State::Archived
+            } else {
+                State::Normal
+            });
+        }
+    ));
+
     // Hide the list-specific buttons on the Settings page.
     stack.connect_visible_child_name_notify(clone!(
         #[strong] refresh_btn,
         #[strong] add_btn,
+        #[strong] archived_btn,
+        #[strong] memos,
         move |stack| {
             let on_memos = stack.visible_child_name().as_deref() == Some("memos");
             refresh_btn.set_visible(on_memos);
-            add_btn.set_visible(on_memos);
+            archived_btn.set_visible(on_memos);
+            // The add button is also hidden while viewing archived memos.
+            add_btn.set_visible(on_memos && memos.state() == State::Normal);
         }
     ));
 

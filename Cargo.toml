@@ -16,9 +16,9 @@ name = "jotter"
 path = "src/main.rs"
 
 [dependencies]
-# GTK / libadwaita bindings. v4_12 ABI floor; libadwaita v1_5 gives us AboutDialog.
+# GTK / libadwaita bindings. v4_12 ABI floor; libadwaita v1_6 gives us ButtonRow.
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
-adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
 
 # API layer — a hand-rolled reqwest client for the Memos REST/gRPC-gateway API.
 # There is no Memos crate, so we talk JSON directly. rustls, no OpenSSL.

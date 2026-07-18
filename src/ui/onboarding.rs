@@ -41,7 +41,7 @@ where
     server_group.add(&url_row);
     server_group.add(&token_row);
 
-    // Connect button + inline status.
+    // Connect button.
     let connect_button = gtk::Button::builder()
         .label("Connect")
         .halign(gtk::Align::Center)
@@ -49,12 +49,10 @@ where
         .margin_top(12)
         .build();
 
-    let status = gtk::Label::builder()
-        .halign(gtk::Align::Center)
-        .wrap(true)
-        .margin_top(6)
-        .build();
-    status.set_visible(false);
+    // Error banner: shown persistently when a connection attempt fails.
+    // Uses AdwBanner (visible above the form) rather than a .error label
+    // (unstyled by default) or a toast (auto-dismissed, missed behind the OSK).
+    let error_banner = adw::Banner::builder().build();
 
     let action_group = adw::PreferencesGroup::new();
     let action_box = gtk::Box::builder()
@@ -62,7 +60,6 @@ where
         .spacing(6)
         .build();
     action_box.append(&connect_button);
-    action_box.append(&status);
     action_group.add(&action_box);
 
     // Guard against overlapping connect attempts.
@@ -72,7 +69,7 @@ where
         #[strong] url_row,
         #[strong] token_row,
         #[strong] connect_button,
-        #[strong] status,
+        #[strong] error_banner,
         #[strong] toasts,
         #[strong] in_flight,
         #[strong] on_connected,
@@ -85,21 +82,21 @@ where
             let token = token_row.text().trim().to_string();
 
             if url.is_empty() || token.is_empty() {
-                super::toast(&toasts, "Both the URL and token are required");
+                error_banner.set_title("Both the URL and token are required");
+                error_banner.set_revealed(true);
                 return;
             }
             if url::Url::parse(&url).is_err() {
-                super::toast(&toasts, "That doesn't look like a valid URL");
+                error_banner.set_title("That doesn't look like a valid URL");
+                error_banner.set_revealed(true);
                 return;
             }
 
+            // Hide any previous error while the attempt is in flight.
+            error_banner.set_revealed(false);
             *in_flight.borrow_mut() = true;
             connect_button.set_sensitive(false);
             connect_button.set_label("Connecting\u{2026}");
-            status.set_visible(true);
-            status.remove_css_class("error");
-            status.remove_css_class("success");
-            status.set_text("Verifying credentials\u{2026}");
 
             let client = Client::new(&url, &token);
             let creds = Credentials { url, token };
@@ -116,7 +113,8 @@ where
                 },
                 clone!(
                     #[strong] connect_button,
-                    #[strong] status,
+                    #[strong] error_banner,
+                    #[strong] toasts,
                     #[strong] in_flight,
                     #[strong] on_connected,
                     #[strong] client,
@@ -126,13 +124,14 @@ where
                         connect_button.set_label("Connect");
                         match result {
                             Ok(()) => {
-                                status.add_css_class("success");
-                                status.set_text("Connected");
+                                // Use a toast for the success confirmation — it's
+                                // transient information, not a persistent error.
+                                super::toast(&toasts, "Connected");
                                 on_connected(client.clone());
                             }
                             Err(err) => {
-                                status.add_css_class("error");
-                                status.set_text(&err.to_string());
+                                error_banner.set_title(&err.to_string());
+                                error_banner.set_revealed(true);
                             }
                         }
                     }
@@ -147,6 +146,9 @@ where
 
     let toolbar = adw::ToolbarView::builder().content(&content).build();
     toolbar.add_top_bar(&adw::HeaderBar::new());
+    // The error banner sits at the top of the toolbar view (above the header),
+    // so it's always visible even when the OSK is raised.
+    toolbar.add_top_bar(&error_banner);
     toasts.set_child(Some(&toolbar));
 
     adw::NavigationPage::builder()

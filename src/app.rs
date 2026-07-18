@@ -5,11 +5,14 @@
 //!  * An `AdwNavigationView` hosts either the **connect** page (first run) or
 //!    the **main** page (once we have credentials). Memo detail pages are pushed
 //!    onto this same nav view.
-//!  * The main page is an `AdwViewStack` with *Memos* and *Settings* views. On
-//!    wide windows the switcher lives in the header; on narrow (phone) windows
-//!    an `AdwBreakpoint` moves it to a bottom bar.
+//!  * The main page is an `AdwViewStack` with *Memos* and *Tags* views. On wide
+//!    windows the switcher lives in the header; on narrow (phone) windows an
+//!    `AdwBreakpoint` moves it to a bottom bar.
+//!  * Settings + Refresh + Archive-toggle live in a primary menu button (≤3
+//!    header controls: search, add, overflow-menu).
 
 use adw::prelude::*;
+use gtk::gio;
 use gtk::glib;
 use gtk::glib::clone;
 
@@ -103,8 +106,8 @@ fn main_page(
     client: Client,
 ) -> adw::NavigationPage {
     let memos = MemoList::new(client.clone(), nav.clone());
-    let settings = settings_view(app, nav, &client);
 
+    // ViewStack has only Memos + Tags; Settings moves to the primary menu button.
     let stack = adw::ViewStack::new();
 
     // Tapping a tag filters the timeline by it and returns to the Memos view.
@@ -127,29 +130,12 @@ fn main_page(
         "document-edit-symbolic",
     );
     stack.add_titled_with_icon(tags.widget(), Some("tags"), "Tags", "tag-symbolic");
-    stack.add_titled_with_icon(
-        &settings,
-        Some("settings"),
-        "Settings",
-        "emblem-system-symbolic",
-    );
 
-    // --- Header buttons ------------------------------------------------------
-    let refresh_btn = gtk::Button::builder()
-        .icon_name("view-refresh-symbolic")
-        .tooltip_text("Refresh")
-        .build();
-
+    // --- Header buttons (≤3 controls) ----------------------------------------
     let add_btn = gtk::Button::builder()
         .icon_name("list-add-symbolic")
         .tooltip_text("New memo")
         .css_classes(["suggested-action"])
-        .build();
-
-    // Toggle between active and archived memos.
-    let archived_btn = gtk::ToggleButton::builder()
-        .icon_name("user-trash-symbolic")
-        .tooltip_text("Show archived")
         .build();
 
     // Reveal / hide the search bar over the timeline.
@@ -157,6 +143,10 @@ fn main_page(
         .icon_name("edit-find-symbolic")
         .tooltip_text("Search")
         .build();
+
+    // Primary menu button: carries Refresh, Archive-toggle, and Settings.
+    // This keeps the header to ≤3 controls on narrow (phone) windows.
+    let primary_menu = primary_menu_button(app, nav, &client, &memos, &tags, &stack);
 
     let switcher_title = adw::ViewSwitcher::builder()
         .stack(&stack)
@@ -167,8 +157,7 @@ fn main_page(
         .title_widget(&switcher_title)
         .build();
     header.pack_end(&add_btn);
-    header.pack_end(&refresh_btn);
-    header.pack_end(&archived_btn);
+    header.pack_end(&primary_menu);
     header.pack_start(&search_btn);
 
     let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
@@ -177,20 +166,6 @@ fn main_page(
     toolbar.add_top_bar(&header);
     toolbar.add_bottom_bar(&switcher_bar);
 
-    // Refresh acts on whichever refreshable view is showing (Memos or Tags);
-    // add only makes sense on the memo list.
-    refresh_btn.connect_clicked(clone!(
-        #[strong] memos,
-        #[strong] tags,
-        #[strong] stack,
-        move |_| {
-            if stack.visible_child_name().as_deref() == Some("tags") {
-                tags.refresh();
-            } else {
-                memos.refresh();
-            }
-        }
-    ));
     add_btn.connect_clicked(clone!(
         #[strong] memos,
         move |_| memos.open_compose()
@@ -204,34 +179,11 @@ fn main_page(
         .sync_create()
         .build();
 
-    // Toggle switches the timeline between active and archived memos. Composing
-    // a new memo only makes sense in the active view, so hide + when archived.
-    archived_btn.connect_toggled(clone!(
-        #[strong] memos,
-        #[strong] add_btn,
-        move |btn| {
-            let archived = btn.is_active();
-            btn.set_tooltip_text(Some(if archived {
-                "Show active"
-            } else {
-                "Show archived"
-            }));
-            add_btn.set_visible(!archived);
-            memos.set_state(if archived {
-                State::Archived
-            } else {
-                State::Normal
-            });
-        }
-    ));
-
     // Show the right header buttons per view, and lazy-load the tag list the
     // first time it's shown.
     let tags_loaded = std::rc::Rc::new(std::cell::Cell::new(false));
     stack.connect_visible_child_name_notify(clone!(
-        #[strong] refresh_btn,
         #[strong] add_btn,
-        #[strong] archived_btn,
         #[strong] search_btn,
         #[strong] memos,
         #[strong] tags,
@@ -240,15 +192,11 @@ fn main_page(
             let view = stack.visible_child_name();
             let view = view.as_deref();
             let on_memos = view == Some("memos");
-            let on_tags = view == Some("tags");
-            // Refresh works on both memo and tag views.
-            refresh_btn.set_visible(on_memos || on_tags);
-            archived_btn.set_visible(on_memos);
             search_btn.set_visible(on_memos);
-            // The add button is also hidden while viewing archived memos.
+            // The add button is hidden while viewing archived memos.
             add_btn.set_visible(on_memos && memos.state() == State::Normal);
 
-            if on_tags && !tags_loaded.replace(true) {
+            if view == Some("tags") && !tags_loaded.replace(true) {
                 tags.refresh();
             }
         }
@@ -269,6 +217,92 @@ fn main_page(
     }
 
     page
+}
+
+/// Build the primary overflow menu button that carries secondary actions:
+/// Refresh, Archived toggle, Settings, and About. This keeps the header bar
+/// to ≤3 controls (search / add / this menu).
+fn primary_menu_button(
+    app: &adw::Application,
+    nav: &adw::NavigationView,
+    client: &Client,
+    memos: &MemoList,
+    tags: &TagList,
+    stack: &adw::ViewStack,
+) -> gtk::MenuButton {
+    // The menu model describes the items; actions are wired via a
+    // SimpleActionGroup installed on the button widget itself.
+    let menu = gio::Menu::new();
+
+    let view_section = gio::Menu::new();
+    view_section.append(Some("Refresh"), Some("app-menu.refresh"));
+    view_section.append(Some("Show Archived"), Some("app-menu.toggle-archived"));
+
+    let settings_section = gio::Menu::new();
+    settings_section.append(Some("Settings"), Some("app-menu.settings"));
+
+    menu.append_section(None, &view_section);
+    menu.append_section(None, &settings_section);
+
+    let btn = gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text("Menu")
+        .menu_model(&menu)
+        .build();
+
+    // Archive toggle state: track whether we're currently showing archived memos.
+    let archived = std::rc::Rc::new(std::cell::Cell::new(false));
+
+    let group = gio::SimpleActionGroup::new();
+
+    // Refresh action: reloads whichever view is active.
+    {
+        let memos = memos.clone();
+        let tags = tags.clone();
+        let stack = stack.clone();
+        let refresh = gio::SimpleAction::new("refresh", None);
+        refresh.connect_activate(move |_, _| {
+            if stack.visible_child_name().as_deref() == Some("tags") {
+                tags.refresh();
+            } else {
+                memos.refresh();
+            }
+        });
+        group.add_action(&refresh);
+    }
+
+    // Toggle-archived action: switches the memo list between Normal and Archived.
+    {
+        let memos = memos.clone();
+        let archived = archived.clone();
+        let toggle = gio::SimpleAction::new("toggle-archived", None);
+        toggle.connect_activate(move |_, _| {
+            let now_archived = !archived.get();
+            archived.set(now_archived);
+            memos.set_state(if now_archived {
+                State::Archived
+            } else {
+                State::Normal
+            });
+        });
+        group.add_action(&toggle);
+    }
+
+    // Settings action: open the settings page pushed onto nav.
+    {
+        let app = app.clone();
+        let nav = nav.clone();
+        let client = client.clone();
+        let settings_action = gio::SimpleAction::new("settings", None);
+        settings_action.connect_activate(move |_, _| {
+            let page = settings_page(&app, &nav, &client);
+            nav.push(&page);
+        });
+        group.add_action(&settings_action);
+    }
+
+    btn.insert_action_group("app-menu", Some(&group));
+    btn
 }
 
 /// Install an adaptive breakpoint on the window: narrow -> reveal bottom switcher
@@ -297,13 +331,13 @@ fn install_breakpoint(
     window.add_breakpoint(breakpoint);
 }
 
-/// The Settings view: returns just the `adw::PreferencesPage` — embedded
-/// directly as a stack child.
-fn settings_view(
+/// Build the Settings navigation page, pushed onto the nav view from the
+/// primary menu button. Contains server info, disconnect, and about.
+fn settings_page(
     app: &adw::Application,
     nav: &adw::NavigationView,
     client: &Client,
-) -> adw::PreferencesPage {
+) -> adw::NavigationPage {
     let page = adw::PreferencesPage::new();
 
     let server_group = adw::PreferencesGroup::builder().title("Server").build();
@@ -385,5 +419,12 @@ fn settings_view(
         }
     ));
 
-    page
+    let toolbar = adw::ToolbarView::builder().content(&page).build();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+
+    adw::NavigationPage::builder()
+        .title("Settings")
+        .tag("settings")
+        .child(&toolbar)
+        .build()
 }

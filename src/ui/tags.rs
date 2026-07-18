@@ -22,7 +22,8 @@ struct Inner {
     listbox: gtk::ListBox,
     stack: gtk::Stack,
     spinner: gtk::Spinner,
-    toasts: adw::ToastOverlay,
+    // Error banner shown persistently above the list when a load fails.
+    error_banner: adw::Banner,
     // Invoked with a tag name when a tag row is activated.
     on_selected: Rc<dyn Fn(&str)>,
 }
@@ -71,8 +72,18 @@ impl TagList {
         stack.add_named(&empty, Some("empty"));
         stack.add_named(&loading_page, Some("loading"));
 
+        // Error banner: shown above the stack when a load fails. Hidden by
+        // default; revealed on error, cleared on the next successful load.
+        let error_banner = adw::Banner::builder().build();
+
+        let overlay_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        overlay_box.append(&error_banner);
+        overlay_box.append(&stack);
+
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&stack));
+        toasts.set_child(Some(&overlay_box));
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -84,7 +95,7 @@ impl TagList {
             listbox,
             stack,
             spinner,
-            toasts,
+            error_banner,
             on_selected: Rc::new(on_selected),
         });
 
@@ -113,9 +124,16 @@ impl TagList {
             move |result| {
                 this.inner.spinner.stop();
                 match result {
-                    Ok(tags) => this.populate(tags),
+                    Ok(tags) => {
+                        // Clear any previous error on success.
+                        this.inner.error_banner.set_revealed(false);
+                        this.populate(tags);
+                    }
                     Err(err) => {
-                        super::toast(&this.inner.toasts, &err.to_string());
+                        // Show the error persistently so it isn't auto-dismissed.
+                        this.inner.error_banner.set_title(&err.to_string());
+                        this.inner.error_banner.set_revealed(true);
+                        // Show the empty page rather than the spinner.
                         this.inner.stack.set_visible_child_name("empty");
                     }
                 }
@@ -144,7 +162,8 @@ impl TagList {
 }
 
 /// A single tag row: `#name` with the memo count as a suffix badge. The tag
-/// name is stored on the row so activation can recover it.
+/// name is stored on the row so activation can recover it. No `go-next-symbolic`
+/// chevron — this row doesn't navigate to a new page, it filters the timeline.
 fn tag_row(tag: &Tag) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
         .title(format!("#{}", tag.name))
@@ -158,6 +177,5 @@ fn tag_row(tag: &Tag) -> adw::ActionRow {
         .build();
     count.add_css_class("badge");
     row.add_suffix(&count);
-    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     row
 }

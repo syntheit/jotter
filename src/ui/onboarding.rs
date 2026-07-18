@@ -42,11 +42,9 @@ where
     server_group.add(&token_row);
 
     // Connect button.
-    let connect_button = gtk::Button::builder()
-        .label("Connect")
-        .halign(gtk::Align::Center)
-        .css_classes(["pill", "suggested-action"])
-        .margin_top(12)
+    let connect_button = adw::ButtonRow::builder()
+        .title("Connect")
+        .css_classes(["suggested-action"])
         .build();
 
     // Error banner: shown persistently when a connection attempt fails.
@@ -55,17 +53,12 @@ where
     let error_banner = adw::Banner::builder().build();
 
     let action_group = adw::PreferencesGroup::new();
-    let action_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .build();
-    action_box.append(&connect_button);
-    action_group.add(&action_box);
+    action_group.add(&connect_button);
 
     // Guard against overlapping connect attempts.
     let in_flight = Rc::new(RefCell::new(false));
 
-    connect_button.connect_clicked(clone!(
+    connect_button.connect_activated(clone!(
         #[strong] url_row,
         #[strong] token_row,
         #[strong] connect_button,
@@ -96,7 +89,7 @@ where
             error_banner.set_revealed(false);
             *in_flight.borrow_mut() = true;
             connect_button.set_sensitive(false);
-            connect_button.set_label("Connecting\u{2026}");
+            connect_button.set_title("Connecting\u{2026}");
 
             let client = Client::new(&url, &token);
             let creds = Credentials { url, token };
@@ -121,7 +114,7 @@ where
                     move |result| {
                         *in_flight.borrow_mut() = false;
                         connect_button.set_sensitive(true);
-                        connect_button.set_label("Connect");
+                        connect_button.set_title("Connect");
                         match result {
                             Ok(()) => {
                                 // Use a toast for the success confirmation — it's

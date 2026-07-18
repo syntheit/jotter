@@ -61,6 +61,8 @@ fn build<F>(
     if let Some(m) = &editing {
         buffer.set_text(&m.content);
     }
+    // The composer editor is plain text input — no monospace class. Monospace
+    // is reserved for rendered code blocks in the detail view.
     let text_view = gtk::TextView::builder()
         .buffer(&buffer)
         .wrap_mode(gtk::WrapMode::WordChar)
@@ -68,9 +70,8 @@ fn build<F>(
         .bottom_margin(10)
         .left_margin(10)
         .right_margin(10)
-        .monospace(true)
+        .monospace(false)
         .build();
-    text_view.add_css_class("memo-content");
 
     let editor_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -167,10 +168,11 @@ fn build<F>(
     toolbar.add_top_bar(&header);
     toasts.set_child(Some(&toolbar));
 
+    // No fixed content_height: let the sheet size to content so the OSK can
+    // push it up without clipping the editor on narrow (phone) windows.
     let dialog = adw::Dialog::builder()
         .title(if is_edit { "Edit memo" } else { "New memo" })
         .content_width(520)
-        .content_height(560)
         .child(&toasts)
         .build();
 
@@ -334,6 +336,8 @@ fn rebuild_attach_list(attach_list: &gtk::Box, pending: &Pending) {
             .icon_name("edit-delete-symbolic")
             .tooltip_text("Remove")
             .css_classes(["flat"])
+            .width_request(44)
+            .height_request(44)
             .build();
         remove.connect_clicked(clone!(
             #[strong] attach_list,

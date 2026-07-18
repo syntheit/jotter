@@ -4,11 +4,14 @@
 //! MoeMemos exposes the same actions from both the memo card and the detail
 //! view: Pin/Unpin, Edit, Copy, Archive/Restore, Delete. This module owns the
 //! [`Action`] enum (reported back to the list, which owns the client + refresh)
-//! and a [`popover`] builder so the row and detail page share one definition of
-//! the menu rather than duplicating the button wiring.
+//! and a [`menu_model`] / [`install_actions`] pair so the row and detail page
+//! share one definition of the menu rather than duplicating the button wiring.
+//!
+//! The menu is built as a `gio::Menu` + `gio::SimpleActionGroup` installed on
+//! the widget, giving correct `menu` / `menu-item` ARIA roles, keyboard
+//! navigation, and guaranteed ≥44 px touch targets in the popover theme.
 
-use gtk::glib;
-use gtk::glib::clone;
+use gtk::gio;
 use gtk::prelude::*;
 
 use crate::api::{MemoView, State};
@@ -29,7 +32,7 @@ pub enum Action {
 /// Pure so the choice is unit-testable without a display.
 pub fn pin_entry(pinned: bool) -> (&'static str, &'static str) {
     if pinned {
-        ("Unpin", "view-pin-symbolic")
+        ("Unpin", "view-unpin-symbolic")
     } else {
         ("Pin", "view-pin-symbolic")
     }
@@ -56,89 +59,107 @@ pub fn archive_toast(state: State) -> &'static str {
     }
 }
 
-/// Build the action popover for `memo`. Each entry closes the popover and fires
-/// `on_action` with the chosen [`Action`]. Labels for Pin and Archive reflect
-/// the memo's current state. The caller owns wiring the popover to a
-/// [`gtk::MenuButton`] and unparenting it when the widget is dropped.
-pub fn popover<F>(memo: &MemoView, on_action: F) -> gtk::Popover
+/// Build a `gio::Menu` describing the per-memo actions. Labels for Pin and
+/// Archive reflect the memo's current state. Pair with [`install_actions`] on
+/// the widget that hosts this menu.
+///
+/// The menu uses a section separator between the main actions and the
+/// destructive Delete item so `GtkPopoverMenu` renders the visual divider.
+pub fn menu_model(memo: &MemoView) -> gio::Menu {
+    let (pin_label, pin_icon) = pin_entry(memo.pinned);
+    let (archive_label, archive_icon) = archive_entry(memo.state);
+
+    let main_section = gio::Menu::new();
+    main_section.append(
+        Some(pin_label),
+        Some("memo-actions.toggle-pin"),
+    );
+    main_section.append_item(&labeled_item("Edit", "document-edit-symbolic", "memo-actions.edit"));
+    main_section.append_item(&labeled_item("Copy", "edit-copy-symbolic", "memo-actions.copy"));
+    main_section.append_item(&labeled_item(archive_label, archive_icon, "memo-actions.toggle-archive"));
+    // Give the pin entry its icon via attribute (popover menus render it when present).
+    let pin_item = gio::MenuItem::new(Some(pin_label), Some("memo-actions.toggle-pin"));
+    pin_item.set_attribute_value("verb-icon", Some(&glib::Variant::from(pin_icon)));
+    // Replace the plain append above with the attributed item.
+    main_section.remove(0);
+    main_section.prepend_item(&pin_item);
+
+    let delete_section = gio::Menu::new();
+    delete_section.append_item(&labeled_item("Delete", "edit-delete-symbolic", "memo-actions.delete"));
+
+    let menu = gio::Menu::new();
+    menu.append_section(None, &main_section);
+    menu.append_section(None, &delete_section);
+    menu
+}
+
+/// Install a `SimpleActionGroup` named `"memo-actions"` on `widget`, wiring
+/// each action to invoke `on_action`. The group is replaced on every call, so
+/// this can be called again if the memo state changes (though the menu model
+/// also needs to be rebuilt for updated labels).
+pub fn install_actions<W, F>(widget: &W, on_action: F)
 where
+    W: IsA<gtk::Widget>,
     F: Fn(Action) + 'static,
 {
     let on_action = std::rc::Rc::new(on_action);
+    let group = gio::SimpleActionGroup::new();
 
-    let popover = gtk::Popover::builder().build();
-    let menu_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .build();
+    add_action(&group, "toggle-pin", {
+        let cb = on_action.clone();
+        move |_, _| cb(Action::TogglePin)
+    });
+    add_action(&group, "edit", {
+        let cb = on_action.clone();
+        move |_, _| cb(Action::Edit)
+    });
+    add_action(&group, "copy", {
+        let cb = on_action.clone();
+        move |_, _| cb(Action::Copy)
+    });
+    add_action(&group, "toggle-archive", {
+        let cb = on_action.clone();
+        move |_, _| cb(Action::ToggleArchive)
+    });
+    add_action(&group, "delete", {
+        let cb = on_action.clone();
+        move |_, _| cb(Action::Delete)
+    });
 
-    let (pin_label, pin_icon) = pin_entry(memo.pinned);
-    let pin_b = entry(pin_label, pin_icon);
-
-    let edit_b = entry("Edit", "document-edit-symbolic");
-    let copy_b = entry("Copy", "edit-copy-symbolic");
-
-    let (archive_label, archive_icon) = archive_entry(memo.state);
-    let archive_b = entry(archive_label, archive_icon);
-
-    let delete_b = entry("Delete", "edit-delete-symbolic");
-    delete_b.add_css_class("destructive-action");
-
-    menu_box.append(&pin_b);
-    menu_box.append(&edit_b);
-    menu_box.append(&copy_b);
-    menu_box.append(&archive_b);
-    menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    menu_box.append(&delete_b);
-    popover.set_child(Some(&menu_box));
-
-    wire(&pin_b, &popover, &on_action, Action::TogglePin);
-    wire(&edit_b, &popover, &on_action, Action::Edit);
-    wire(&copy_b, &popover, &on_action, Action::Copy);
-    wire(&archive_b, &popover, &on_action, Action::ToggleArchive);
-    wire(&delete_b, &popover, &on_action, Action::Delete);
-
-    popover
+    widget.insert_action_group("memo-actions", Some(&group));
 }
 
-/// A flat, left-aligned icon+label button used as a menu entry.
-fn entry(label: &str, icon: &str) -> gtk::Button {
-    let button = gtk::Button::builder().css_classes(["flat"]).build();
-    let bx = gtk::Box::builder().spacing(8).build();
-    bx.append(&gtk::Image::from_icon_name(icon));
-    bx.append(&gtk::Label::new(Some(label)));
-    button.set_child(Some(&bx));
-    button.set_halign(gtk::Align::Fill);
-    button
+fn add_action<F>(group: &gio::SimpleActionGroup, name: &str, callback: F)
+where
+    F: Fn(&gio::SimpleAction, Option<&glib::Variant>) + 'static,
+{
+    let action = gio::SimpleAction::new(name, None);
+    action.connect_activate(callback);
+    group.add_action(&action);
 }
 
-/// Wire `button` to pop the menu down and report `action`.
-fn wire(
-    button: &gtk::Button,
-    popover: &gtk::Popover,
-    on_action: &std::rc::Rc<impl Fn(Action) + 'static>,
-    action: Action,
-) {
-    button.connect_clicked(clone!(
-        #[strong]
-        on_action,
-        #[weak]
-        popover,
-        move |_| {
-            popover.popdown();
-            on_action(action);
-        }
-    ));
+/// Build a `gio::MenuItem` with a `verb-icon` attribute so `GtkPopoverMenu`
+/// renders the icon alongside the label.
+fn labeled_item(label: &str, icon: &str, action: &str) -> gio::MenuItem {
+    let item = gio::MenuItem::new(Some(label), Some(action));
+    item.set_attribute_value("verb-icon", Some(&glib::Variant::from(icon)));
+    item
 }
+
+use gtk::glib;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn pin_entry_toggles_label() {
-        assert_eq!(pin_entry(false).0, "Pin");
-        assert_eq!(pin_entry(true).0, "Unpin");
+    fn pin_entry_toggles_label_and_icon() {
+        let (label, icon) = pin_entry(false);
+        assert_eq!(label, "Pin");
+        assert_eq!(icon, "view-pin-symbolic");
+        let (label, icon) = pin_entry(true);
+        assert_eq!(label, "Unpin");
+        assert_eq!(icon, "view-unpin-symbolic");
     }
 
     #[test]

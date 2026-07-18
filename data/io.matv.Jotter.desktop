@@ -9,4 +9,6 @@ Exec=jotter
 Icon=io.matv.Jotter
 Terminal=false
 StartupNotify=true
+StartupWMClass=io.matv.Jotter
 DBusActivatable=false
+X-Purism-FormFactor=Workstation;Mobile;

@@ -28,7 +28,16 @@ const APP_CSS: &str = "
 .badge.public { background-color: alpha(@success_color, 0.20); color: @success_color; }
 .memo-snippet { font-size: 1.0em; }
 .memo-meta { font-size: 0.85em; }
-.memo-content { font-family: monospace; }
+/* .memo-content monospace class removed from composer; kept only in rendered
+   code blocks via .memo-md-code / .memo-md-codeblock below. */
+/* Tag chip buttons: flat buttons wrapping a .badge label. The min-height
+   ensures the touch target reaches 44px even though the visual badge is
+   smaller. */
+.badge-btn {
+    padding: 0;
+    min-height: 44px;
+    min-width: 44px;
+}
 .memo-md-heading { font-weight: bold; }
 .memo-md-h1 { font-size: 1.5em; }
 .memo-md-h2 { font-size: 1.3em; }

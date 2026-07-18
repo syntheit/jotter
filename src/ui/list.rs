@@ -36,6 +36,8 @@ struct Inner {
     search_bar: gtk::SearchBar,
     // Shows the active tag filter with a button to clear it.
     tag_banner: adw::Banner,
+    // Shows network / server errors persistently above the list.
+    error_banner: adw::Banner,
     // Which memos the list is showing: NORMAL (active) or ARCHIVED.
     state: Cell<State>,
     // Active search / tag filter, rendered to a CEL `filter` on each request.
@@ -104,11 +106,16 @@ impl MemoList {
         // Banner showing the active tag filter; hidden until a tag is set.
         let tag_banner = adw::Banner::builder().button_label("Clear").build();
 
+        // Error banner: shown persistently above the list when a load fails,
+        // dismissed automatically on the next successful load.
+        let error_banner = adw::Banner::builder().build();
+
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
         content.append(&search_bar);
         content.append(&tag_banner);
+        content.append(&error_banner);
         content.append(&toasts);
         // Type-ahead: typing anywhere in the list reveals the search bar.
         search_bar.set_key_capture_widget(Some(&content));
@@ -123,6 +130,7 @@ impl MemoList {
             toasts,
             search_bar,
             tag_banner,
+            error_banner,
             state: Cell::new(State::Normal),
             filter: RefCell::new(MemoFilter::default()),
             memos: RefCell::new(HashMap::new()),
@@ -338,6 +346,8 @@ impl MemoList {
                 this.inner.spinner.stop();
                 match result {
                     Ok(page) => {
+                        // Clear any previous load error on success.
+                        this.inner.error_banner.set_revealed(false);
                         *this.inner.next_token.borrow_mut() = page.next_page_token.clone();
                         if page.next_page_token.is_empty() {
                             this.inner.exhausted.set(true);
@@ -345,7 +355,10 @@ impl MemoList {
                         this.append_page(page.memos);
                     }
                     Err(err) => {
-                        super::toast(&this.inner.toasts, &err.to_string());
+                        // Show the error persistently in the banner so it isn't
+                        // auto-dismissed while the user reads it (esp. behind OSK).
+                        this.inner.error_banner.set_title(&err.to_string());
+                        this.inner.error_banner.set_revealed(true);
                         this.update_visibility();
                     }
                 }
@@ -360,9 +373,17 @@ impl MemoList {
             // pitfall guarded against in `open_detail`.
             let this = self.clone();
             let id = m.id.clone();
-            let row = row::build(&self.inner.client, &m, move |action| {
-                this.handle_action(&id, action, false);
-            });
+            let tag_this = self.clone();
+            let row = row::build(
+                &self.inner.client,
+                &m,
+                move |action| {
+                    this.handle_action(&id, action, false);
+                },
+                move |tag| {
+                    tag_this.set_tag(tag);
+                },
+            );
             self.inner.listbox.append(&row);
             self.inner.memos.borrow_mut().insert(m.id.clone(), m);
         }
@@ -389,11 +410,13 @@ impl MemoList {
         let action_id = id.clone();
         let toggle_id = id.clone();
         let toggle_this = self.clone();
+        let tag_this = self.clone();
         let page = detail::page(
             &self.inner.client,
             &memo,
             move |action| this.handle_action(&action_id, action, true),
             move |index, checked| toggle_this.toggle_task(&toggle_id, index, checked),
+            move |tag| tag_this.set_tag(tag),
         );
         self.inner.nav.push(&page);
     }

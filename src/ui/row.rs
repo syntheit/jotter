@@ -14,9 +14,11 @@ use super::{menu, models};
 /// the user picks an entry from the row's ⋮ menu; the concrete `memo` is
 /// captured per-row so the action always targets the right memo regardless of
 /// later list changes. `client` loads inline image thumbnails.
-pub fn build<F>(client: &Client, memo: &MemoView, on_action: F) -> gtk::ListBoxRow
+/// `on_tag` fires when the user taps a tag chip, with the tag name (no `#`).
+pub fn build<F, T>(client: &Client, memo: &MemoView, on_action: F, on_tag: T) -> gtk::ListBoxRow
 where
     F: Fn(menu::Action) + 'static,
+    T: Fn(&str) + 'static + Clone,
 {
     let text = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -67,29 +69,37 @@ where
         meta.append(&badge("public", Some("public")));
     }
 
-    // Tag badges (cap to keep rows tidy; the full memo is on the detail page).
+    // Tag chips: tapping filters the timeline by that tag.
     for tag in memo.tags.iter().take(4) {
-        meta.append(&badge(&format!("#{tag}"), None));
+        let tag_name = tag.clone();
+        let cb = on_tag.clone();
+        let btn = tag_chip_button(&format!("#{tag}"), move || cb(&tag_name));
+        meta.append(&btn);
     }
 
     text.append(&meta);
 
-    // Image-attachment thumbnails, if any, below the meta line. Tapping a
-    // thumbnail opens the full-size viewer (anchored to this row's text box).
+    // Image-attachment thumbnails, if any, below the meta line.
     if let Some(strip) = super::attachments::row_strip(client, memo, &text) {
         text.append(&strip);
     }
 
-    // Trailing ⋮ overflow menu, reusing the shared action popover so the row and
-    // the detail page expose the same actions (MoeMemos-style). The MenuButton
-    // owns the popover and unparents it when the row is dropped.
+    // Trailing ⋮ overflow menu, using GtkMenuButton + GtkPopoverMenu from a
+    // gio::Menu model. The action group is installed on the menu_button widget
+    // so action lookups are scoped to this row.
     let menu_button = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .tooltip_text("Actions")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
+        // Ensure ≥44px touch target.
+        .width_request(44)
+        .height_request(44)
         .build();
-    menu_button.set_popover(Some(&menu::popover(memo, on_action)));
+
+    let model = menu::menu_model(memo);
+    menu_button.set_menu_model(Some(&model));
+    menu::install_actions(&menu_button, on_action);
 
     // The row body (text) and the trailing menu button, side by side.
     let hbox = gtk::Box::builder()
@@ -125,4 +135,18 @@ fn badge(text: &str, kind: Option<&str>) -> gtk::Label {
         label.add_css_class(k);
     }
     label
+}
+
+/// A tappable tag chip: looks like a badge but is a flat button so it can
+/// trigger filtering. Meets the ≥44px height touch-target requirement via the
+/// CSS min-height on `.badge-btn`.
+fn tag_chip_button(label: &str, on_tap: impl Fn() + 'static) -> gtk::Button {
+    let lbl = gtk::Label::builder().label(label).build();
+    lbl.add_css_class("badge");
+    let btn = gtk::Button::builder()
+        .child(&lbl)
+        .css_classes(["flat", "badge-btn"])
+        .build();
+    btn.connect_clicked(move |_| on_tap());
+    btn
 }

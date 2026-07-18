@@ -3,7 +3,7 @@
 //!
 //! Actions are reported back to the list via the shared [`menu::Action`]
 //! callback; the list owns the client and the refresh logic, keeping this page
-//! presentational. The same menu is reused on each list row (see
+//! presentational. The same menu model is reused on each list row (see
 //! [`super::row`]).
 
 use adw::prelude::*;
@@ -16,17 +16,20 @@ use super::menu;
 /// Build a detail page for `memo`. `on_action` fires on the GTK thread when the
 /// user picks an action from the header (the dedicated Edit button or the
 /// overflow menu). `on_toggle_task` fires when a task-list checkbox is toggled,
-/// with the task's 0-based document index and its new checked state. `client` is
+/// with the task's 0-based document index and its new checked state. `on_tag`
+/// fires when the user taps a tag chip, with the tag name (no `#`). `client` is
 /// used to load inline image attachments.
-pub fn page<F, T>(
+pub fn page<F, T, G>(
     client: &Client,
     memo: &MemoView,
     on_action: F,
     on_toggle_task: T,
+    on_tag: G,
 ) -> adw::NavigationPage
 where
     F: Fn(menu::Action) + 'static,
     T: Fn(usize, bool) + 'static,
+    G: Fn(&str) + 'static,
 {
     let on_action = std::rc::Rc::new(on_action);
 
@@ -52,7 +55,7 @@ where
         content_box.append(&gallery);
     }
 
-    // Tag chips, if any.
+    // Tag chips: tapping filters the timeline by that tag and pops this page.
     if !memo.tags.is_empty() {
         let tags = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -61,10 +64,18 @@ where
             .max_children_per_line(20)
             .halign(gtk::Align::Start)
             .build();
+        let on_tag = std::rc::Rc::new(on_tag);
         for tag in &memo.tags {
-            let chip = gtk::Label::builder().label(format!("#{tag}")).build();
-            chip.add_css_class("badge");
-            tags.insert(&chip, -1);
+            let tag_name = tag.clone();
+            let cb = on_tag.clone();
+            let lbl = gtk::Label::builder().label(format!("#{tag}")).build();
+            lbl.add_css_class("badge");
+            let btn = gtk::Button::builder()
+                .child(&lbl)
+                .css_classes(["flat", "badge-btn"])
+                .build();
+            btn.connect_clicked(move |_| cb(&tag_name));
+            tags.insert(&btn, -1);
         }
         content_box.append(&tags);
     }
@@ -91,11 +102,17 @@ where
     ));
     header.pack_end(&edit_button);
 
+    // Menu button uses GtkPopoverMenu from a gio::Menu model for correct
+    // accessibility roles and guaranteed ≥44px touch targets in the theme.
     let menu_button = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .tooltip_text("More")
+        .width_request(44)
+        .height_request(44)
         .build();
-    menu_button.set_popover(Some(&menu::popover(memo, move |action| on_action(action))));
+    let model = menu::menu_model(memo);
+    menu_button.set_menu_model(Some(&model));
+    menu::install_actions(&menu_button, move |action| on_action(action));
     header.pack_end(&menu_button);
 
     let toolbar = adw::ToolbarView::builder().content(&scroller).build();

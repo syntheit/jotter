@@ -168,11 +168,15 @@ fn build<F>(
     toolbar.add_top_bar(&header);
     toasts.set_child(Some(&toolbar));
 
-    // No fixed content_height: let the sheet size to content so the OSK can
-    // push it up without clipping the editor on narrow (phone) windows.
+    // Tall content_height so the editor fills (most of) the screen. libadwaita
+    // clamps this down to the available window height, and the bottom sheet's
+    // area is already inset above the OSK on narrow (phone) windows, so the
+    // sheet fills up to just above the keyboard without clipping. The vexpand
+    // editor_scroll absorbs the height; other rows keep their natural size.
     let dialog = adw::Dialog::builder()
         .title(if is_edit { "Edit memo" } else { "New memo" })
         .content_width(520)
+        .content_height(1000)
         .child(&toasts)
         .build();
 
